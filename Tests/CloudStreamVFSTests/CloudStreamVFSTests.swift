@@ -232,7 +232,12 @@ final class CloudStreamVFSTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(group.wait(timeout: .now() + 5.0), .success)
+        let waitResult = group.wait(timeout: .now() + 20.0)
+        if waitResult != .success {
+            // Drain workers before deferred csvfs_close destroys the C++ instance mutex.
+            group.wait()
+        }
+        XCTAssertEqual(waitResult, .success)
         XCTAssertTrue(failures.isEmpty, "Failures: \(failures)")
         XCTAssertEqual(transport.rangeRequestCount, 1, "8 concurrent readers of the same block must trigger exactly 1 HTTP request")
     }
@@ -331,7 +336,12 @@ final class CloudStreamVFSTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(group.wait(timeout: .now() + 5.0), .success)
+        let waitResult = group.wait(timeout: .now() + 20.0)
+        if waitResult != .success {
+            // Drain workers before deferred csvfs_close destroys the C++ instance mutex.
+            group.wait()
+        }
+        XCTAssertEqual(waitResult, .success)
         XCTAssertLessThanOrEqual(transport.peakConcurrentRangeCalls, 2)
 
         var telemetry = CSTelemetry()

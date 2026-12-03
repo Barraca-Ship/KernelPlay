@@ -52,19 +52,28 @@ public enum RomTitleNormalizer {
             .joined(separator: " ")
             .trimmingCharacters(in: CharacterSet(charactersIn: "-–—· "))
 
-        // 6. Move trailing ", The" / ", A" / ", An" article cleanly if present
+        // 6. Move trailing ", The" / ", A" / ", An" article cleanly (even before " - Subtitle")
         let articleSuffixes: [(suffix: String, prefix: String)] = [
             (", The", "The "),
             (", the", "The "),
             (", A", "A "),
             (", An", "An ")
         ]
-        for (suffix, prefix) in articleSuffixes where value.hasSuffix(suffix) {
-            let stem = String(value.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
-            if !stem.isEmpty {
-                value = prefix + stem
-                break
+        let rewriteArticle: (String) -> String = { segment in
+            for (suffix, prefix) in articleSuffixes where segment.hasSuffix(suffix) {
+                let stem = String(segment.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+                if !stem.isEmpty {
+                    return prefix + stem
+                }
             }
+            return segment
+        }
+        if let sepRange = value.range(of: " - ") {
+            let mainTitle = String(value[..<sepRange.lowerBound])
+            let subtitle = String(value[sepRange.lowerBound...])
+            value = rewriteArticle(mainTitle) + subtitle
+        } else {
+            value = rewriteArticle(value)
         }
 
         return value.isEmpty ? rawName : value
