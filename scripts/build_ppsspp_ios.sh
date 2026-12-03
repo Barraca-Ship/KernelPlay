@@ -168,7 +168,7 @@ echo "=== Verifying ${NAME}.framework ==="
 ARCH_INFO="$(lipo -info "$FW_DIR/$NAME")"
 echo "  lipo: $ARCH_INFO"
 [[ "$ARCH_INFO" == *"arm64"* ]] || { echo "ERROR: not arm64" >&2; exit 1; }
-DEPS="$(otool -L "$FW_DIR/$NAME")"
+DEPS="$(otool -L "$FW_DIR/$NAME" | tail -n +2)"  # line 1 is the binary path itself
 echo "$DEPS" | sed 's/^/  otool: /'
 if echo "$DEPS" | grep -qE "(/opt/homebrew|/usr/local|/Users/)"; then
     echo "ERROR: links against host-local libraries" >&2

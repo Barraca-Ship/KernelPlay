@@ -295,7 +295,7 @@ void seed_curated_core_options(LibretroHostInstance* host) {
     // only with a JIT enabler (the KernelPlay build honours GET_JIT_CAPABLE on iOS), touch via
     // RETRO_DEVICE_POINTER (whole-frame coords, clamped by the core to the bottom screen),
     // user dir = <saves>/Azahar (sysdata synced from Documents/System*/3ds by the app).
-    host->core_options["citra_graphics_api"] = "auto";
+    host->core_options["citra_graphics_api"] = "Vulkan"; // explicit: shared MoltenVK via frontend negotiation
     host->core_options["citra_use_cpu_jit"] = jit ? "enabled" : "disabled";
     host->core_options["citra_use_hw_shader"] = "enabled";
     host->core_options["citra_use_disk_shader_cache"] = "enabled";

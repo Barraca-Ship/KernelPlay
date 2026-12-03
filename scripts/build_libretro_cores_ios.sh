@@ -44,7 +44,7 @@ verify_framework_binary() {
     fi
 
     local deps
-    deps="$(otool -L "$bin")"
+    deps="$(otool -L "$bin" | tail -n +2)"  # line 1 is the binary path itself
     echo "$deps" | sed 's/^/  otool: /'
     if echo "$deps" | grep -qE "(/opt/homebrew|/usr/local|/Users/)"; then
         echo "ERROR: $bin links against local host/Homebrew libraries!" >&2
