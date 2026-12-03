@@ -1,0 +1,96 @@
+name: KernelPlay CI (iOS IPA + Windows VFS)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-vfs-windows:
+    name: CloudStreamVFS Native Tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (CloudStreamVFS)
+        run: cmake -S Modules/CloudStreamVFS -B build/vfs-win
+
+      - name: Build CloudStreamVFS & Native Tests
+        run: cmake --build build/vfs-win --config Release
+
+      - name: Run CTest Suite
+        run: ctest --test-dir build/vfs-win -C Release --output-on-failure
+
+  build-and-test-ios:
+    name: Build Unsigned IPA & Run XCTests (macOS)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Select Available iPhone Simulator
+        id: sim
+        run: |
+          SIM_UDID=$(python3 -c '
+          import json, subprocess, sys
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"])
+          data = json.loads(raw)
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for dev in devices:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      candidates.append((runtime, dev["name"], dev["udid"]))
+          if not candidates:
+              sys.exit("No available iPhone simulator found")
+          # Prefer latest iOS runtime and Pro / standard iPhone model
+          candidates.sort(key=lambda x: (x[0], "Pro" in x[1], x[1]), reverse=True)
+          print(candidates[0][2])
+          ')
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
+          echo "Selected simulator UDID: $SIM_UDID"
+
+      - name: Run CloudStreamVFSTests on iOS Simulator
+        run: |
+          xcodebuild test \
+            -project KernelPlay.xcodeproj \
+            -scheme KernelPlay \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}"
+
+      - name: Build Unsigned KernelPlay.app (Release / Generic iOS)
+        run: |
+          xcodebuild build \
+            -project KernelPlay.xcodeproj \
+            -scheme KernelPlay \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package Unsigned KernelPlay.ipa
+        run: |
+          rm -rf build/ipa_stage
+          mkdir -p build/ipa_stage/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/KernelPlay.app build/ipa_stage/Payload/
+          cd build/ipa_stage
+          zip -r -y -0 ../KernelPlay.ipa Payload
+
+      - name: Upload KernelPlay.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KernelPlay-iOS-Unsigned-IPA
+          path: build/KernelPlay.ipa
+          if-no-files-found: error
+          retention-days: 30

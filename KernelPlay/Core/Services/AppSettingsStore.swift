@@ -1,0 +1,119 @@
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+public final class AppSettingsStore {
+    public static let shared = AppSettingsStore()
+
+    public var circularCacheLimit: VFSCacheLimitOption {
+        didSet { persist() }
+    }
+    public var defaultBlockSize: VFSBlockSizeOption {
+        didSet { persist() }
+    }
+    public var graphicsBackend: GraphicsBackend {
+        didSet { persist() }
+    }
+    public var resolutionScale: Double {
+        didSet { persist() }
+    }
+    public var persistShaderCache: Bool {
+        didSet { persist() }
+    }
+    public var iCloudSaveSyncEnabled: Bool {
+        didSet { persist() }
+    }
+    public var webDAVSaveSyncURL: String {
+        didSet { persist() }
+    }
+    public var touchControlsAutoHide: Bool {
+        didSet { persist() }
+    }
+
+    private struct StoredPrefs: Codable {
+        var circularCacheLimit: VFSCacheLimitOption
+        var defaultBlockSize: VFSBlockSizeOption
+        var graphicsBackend: GraphicsBackend
+        var resolutionScale: Double
+        var persistShaderCache: Bool
+        var iCloudSaveSyncEnabled: Bool
+        var webDAVSaveSyncURL: String
+        var touchControlsAutoHide: Bool
+    }
+
+    private let prefsURL: URL
+
+    private init() {
+        StorageLayout.ensurePersistentDirectoriesExist()
+        self.prefsURL = StorageLayout.appDataDirectory.appendingPathComponent("app_settings.json")
+
+        if let data = try? Data(contentsOf: prefsURL),
+           let decoded = try? JSONDecoder().decode(StoredPrefs.self, from: data) {
+            self.circularCacheLimit = decoded.circularCacheLimit
+            self.defaultBlockSize = decoded.defaultBlockSize
+            self.graphicsBackend = decoded.graphicsBackend
+            self.resolutionScale = decoded.resolutionScale
+            self.persistShaderCache = decoded.persistShaderCache
+            self.iCloudSaveSyncEnabled = decoded.iCloudSaveSyncEnabled
+            self.webDAVSaveSyncURL = decoded.webDAVSaveSyncURL
+            self.touchControlsAutoHide = decoded.touchControlsAutoHide
+        } else {
+            self.circularCacheLimit = .threeGB
+            self.defaultBlockSize = .fourMB
+            self.graphicsBackend = .metal
+            self.resolutionScale = 1.0
+            self.persistShaderCache = true
+            self.iCloudSaveSyncEnabled = false
+            self.webDAVSaveSyncURL = ""
+            self.touchControlsAutoHide = true
+        }
+    }
+
+    public func makeVFSConfiguration(for game: Game, auth: StreamAuthCredential = .none) -> VFSConfiguration {
+        let spec = game.consoleSpec
+        let blockSize = spec.defaultBlockSizeBytes
+        let ramBufferCap = spec.maxRamBufferBytes
+
+        return VFSConfiguration(
+            cacheRootDirectory: StorageLayout.cloudStreamCacheRoot,
+            cacheCapacityBytes: circularCacheLimit.rawValue,
+            blockSizeBytes: blockSize,
+            pinnedHeaderBytes: VFSConfiguration.defaultPinnedHeaderBytes,
+            maxRAMDownloadBufferBytes: ramBufferCap,
+            maxConcurrentDownloads: spec.tier == .tier1 ? 2 : 3,
+            readAheadBlockCount: 2,
+            headerPrefetchBytes: min(game.fileSizeBytes, 32 * 1024 * 1024),
+            authCredential: auth
+        )
+    }
+
+    public func makeCoreConfiguration(for game: Game) -> EmulatorCoreConfiguration {
+        EmulatorCoreConfiguration(
+            resolutionScale: resolutionScale,
+            graphicsBackend: graphicsBackend,
+            enableShaderCache: persistShaderCache,
+            cacheLimit: circularCacheLimit,
+            blockSize: game.consoleSpec.defaultBlockSize,
+            savesDirectory: StorageLayout.savesDirectory(console: game.console, gameID: game.id),
+            systemFilesDirectory: StorageLayout.systemFilesDirectory(console: game.console),
+            shaderCacheDirectory: StorageLayout.shaderCacheDirectory(console: game.console, gameID: game.id)
+        )
+    }
+
+    private func persist() {
+        let payload = StoredPrefs(
+            circularCacheLimit: circularCacheLimit,
+            defaultBlockSize: defaultBlockSize,
+            graphicsBackend: graphicsBackend,
+            resolutionScale: resolutionScale,
+            persistShaderCache: persistShaderCache,
+            iCloudSaveSyncEnabled: iCloudSaveSyncEnabled,
+            webDAVSaveSyncURL: webDAVSaveSyncURL,
+            touchControlsAutoHide: touchControlsAutoHide
+        )
+        if let data = try? JSONEncoder().encode(payload) {
+            try? data.write(to: prefsURL, options: .atomic)
+        }
+    }
+}

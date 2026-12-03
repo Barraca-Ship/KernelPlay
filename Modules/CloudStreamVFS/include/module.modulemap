@@ -1,0 +1,4 @@
+module CCloudStreamVFS {
+    header "cloud_stream_vfs.h"
+    export *
+}

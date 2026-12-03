@@ -1,0 +1,553 @@
+import SwiftUI
+import UIKit
+
+@MainActor
+public struct GameDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(CatalogService.self) private var catalogService
+    @Environment(CollectionStore.self) private var collectionStore
+    @Environment(SystemFilesManager.self) private var systemFilesManager
+    @Environment(JITDetector.self) private var jitDetector
+    @Environment(CoreLifecycleManager.self) private var coreLifecycleManager
+    @Environment(MemoryDietManager.self) private var memoryDietManager
+
+    let game: Game
+    let backTitle: String
+
+    @State private var extractedPalette: ExtractedColorPalette = .neutralFallback
+    @State private var isSynopsisExpanded = false
+
+    @State private var showCollectionPicker = false
+    @State private var showServerInfoSheet = false
+    @State private var showTrailerSheet = false
+    @State private var showSavesSheet = false
+    @State private var showCoreSettingsSheet = false
+    @State private var showJITSheet = false
+    @State private var showMissingFilesSheet = false
+    @State private var showBlockedFormatAlert = false
+    @State private var pendingCoreSwitchAdvisory: CoreSwitchAdvisory? = nil
+    @State private var launchGameSession = false
+
+    public init(game: Game, backTitle: String = "Descubrir") {
+        self.game = game
+        self.backTitle = backTitle
+    }
+
+    private var readiness: CoreReadinessState {
+        systemFilesManager.readiness(
+            for: game,
+            jitEnabled: jitDetector.isJITEnabled,
+            deviceMemory: jitDetector.memoryProfile
+        )
+    }
+
+    private var subtitleText: String {
+        if let warning = game.formatValidation.warningMessage, !game.isStreamableFormat {
+            return "\(game.consoleSpec.displayName) · Formato .\(game.format.lowercased()) rechazado"
+        }
+        if case .ready = readiness {
+            return "\(game.consoleSpec.displayName) · Streaming listo"
+        }
+        return "\(game.consoleSpec.displayName) · \(game.formattedCloudSize) en nube"
+    }
+
+    private var isSavedInCollections: Bool {
+        collectionStore.isGameInAnyCollection(game.id)
+    }
+
+    public var body: some View {
+        ZStack(alignment: .top) {
+            KernelTheme.oledBackground.ignoresSafeArea()
+
+            if !memoryDietManager.isHeavyUIEffectsPaused {
+                reactiveBackdropGlow
+                    .ignoresSafeArea()
+            }
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    topNavigationRow
+                    centeredPosterHeader
+                    synopsisAndMetadataBlock
+                    primaryActionsRow
+                    secondaryPillsRow
+                }
+                .padding(.bottom, 44)
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showCollectionPicker) {
+            AddToCollectionSheet(game: game)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showServerInfoSheet) {
+            RemoteSourceInspectorSheet(game: game, readiness: readiness)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showTrailerSheet) {
+            TrailerPreviewSheet(game: game)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showSavesSheet) {
+            SaveStatesSheet(game: game)
+        }
+        .sheet(isPresented: $showCoreSettingsSheet) {
+            CoreSettingsSheet(game: game)
+        }
+        .sheet(isPresented: $showJITSheet) {
+            JITActivationSheet(game: game) {
+                launchGameSession = true
+            }
+        }
+        .sheet(isPresented: $showMissingFilesSheet) {
+            NavigationStack {
+                SystemFilesView(filterConsole: game.console)
+            }
+        }
+        .alert("Formato no compatible en streaming", isPresented: $showBlockedFormatAlert) {
+            Button("Entendido", role: .cancel) {}
+        } message: {
+            Text(game.formatValidation.warningMessage ?? "Este formato requiere conversión a un formato indexado por bloques.")
+        }
+        .alert(
+            "Runtime previo en memoria",
+            isPresented: Binding(
+                get: { pendingCoreSwitchAdvisory != nil },
+                set: { if !$0 { pendingCoreSwitchAdvisory = nil } }
+            ),
+            presenting: pendingCoreSwitchAdvisory
+        ) { _ in
+            Button("Continuar igualmente") {
+                pendingCoreSwitchAdvisory = nil
+                launchVerifiedSession()
+            }
+            Button("Cancelar", role: .cancel) {
+                pendingCoreSwitchAdvisory = nil
+            }
+        } message: { advisory in
+            Text(advisory.message)
+        }
+        .fullScreenCover(isPresented: $launchGameSession) {
+            GameSessionView(game: game)
+        }
+        .task(id: game.id) {
+            jitDetector.refresh()
+        }
+    }
+
+    // MARK: - Reactive Chromatic Glow
+
+    private var reactiveBackdropGlow: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                RadialGradient(
+                    colors: [
+                        extractedPalette.primary.opacity(0.68),
+                        extractedPalette.secondary.opacity(0.38),
+                        Color.black.opacity(0.0)
+                    ],
+                    center: UnitPoint(x: 0.5, y: 0.16),
+                    startRadius: 10,
+                    endRadius: geo.size.width * 0.95
+                )
+                .frame(height: geo.size.height * 0.72)
+
+                LinearGradient(
+                    colors: [
+                        extractedPalette.secondary.opacity(0.24),
+                        Color.black.opacity(0.55),
+                        KernelTheme.oledBackground
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: geo.size.height * 0.68)
+            }
+        }
+        .animation(.easeInOut(duration: 0.45), value: extractedPalette)
+    }
+
+    // MARK: - Top Minimal Back Bar
+
+    private var topNavigationRow: some View {
+        HStack {
+            Button {
+                dismiss()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text(backTitle)
+                        .font(.system(size: 17, weight: .regular))
+                }
+                .foregroundStyle(Color.white.opacity(0.94))
+                .padding(.vertical, 8)
+                .padding(.trailing, 12)
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+        }
+        .padding(.horizontal, KernelTheme.horizontalPadding)
+        .padding(.top, 6)
+    }
+
+    // MARK: - Centered Poster, Title & Subtitle
+
+    private var centeredPosterHeader: some View {
+        VStack(spacing: 16) {
+            KernelArtworkImage(
+                url: game.coverUrl,
+                cornerRadius: KernelTheme.detailPosterCornerRadius,
+                contentMode: .fill
+            ) { uiImage in
+                Task {
+                    let palette = await ColorExtractor.shared.palette(
+                        for: uiImage,
+                        cacheKey: game.id
+                    )
+                    await MainActor.run {
+                        self.extractedPalette = palette
+                    }
+                }
+            }
+            .frame(width: 172, height: 258)
+            .shadow(color: .black.opacity(0.62), radius: 28, x: 0, y: 14)
+
+            VStack(spacing: 6) {
+                Text(game.title)
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(KernelTheme.primaryText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+
+                Text(subtitleText)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(Color.white.opacity(0.70))
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .padding(.top, 14)
+    }
+
+    // MARK: - Synopsis & Two Metadata Lines
+
+    private var synopsisAndMetadataBlock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !game.synopsis.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(game.synopsis)
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(KernelTheme.softBodyText)
+                        .lineSpacing(3)
+                        .lineLimit(isSynopsisExpanded ? nil : 3)
+
+                    if game.synopsis.count > 120 {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isSynopsisExpanded.toggle()
+                            }
+                        } label: {
+                            Text(isSynopsisExpanded ? "menos" : "más")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.66))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(metadataLineOne)
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(KernelTheme.mutedMetadataText)
+                    .lineLimit(1)
+
+                Text(metadataLineTwo)
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(KernelTheme.mutedMetadataText)
+                    .lineLimit(1)
+            }
+            .padding(.top, 2)
+
+            if let warning = game.formatValidation.warningMessage, !game.isStreamableFormat {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(KernelTheme.alertRed)
+                    Text(warning)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.white.opacity(0.88))
+                }
+                .padding(12)
+                .kernelGlassSurface(cornerRadius: 12, fillOpacity: 0.35, borderOpacity: 0.14)
+                .padding(.top, 6)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, KernelTheme.horizontalPadding)
+        .padding(.top, 22)
+    }
+
+    private var metadataLineOne: String {
+        var parts: [String] = [game.releaseDate]
+        if let developer = game.developer {
+            parts.append(developer)
+        }
+        if !game.genres.isEmpty {
+            parts.append(game.genres.prefix(2).joined(separator: ", "))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var metadataLineTwo: String {
+        var parts: [String] = []
+        if let hours = game.estimatedPlaytimeHours {
+            parts.append("~\(hours) h")
+        }
+        parts.append("\(game.formattedCloudSize) (.\(game.format.lowercased()))")
+        parts.append(game.requiresJIT ? (jitDetector.isJITEnabled ? "JIT activo" : "Requiere JIT") : "Sin JIT")
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - Primary & Secondary Action Rows
+
+    private var primaryActionsRow: some View {
+        HStack(spacing: 12) {
+            KernelPrimaryPillButton(
+                title: playButtonTitle,
+                systemImage: game.isStreamableFormat ? "play.fill" : "exclamationmark.triangle.fill",
+                isDisabledLook: !game.isStreamableFormat
+            ) {
+                handlePlayTapped()
+            }
+
+            Spacer()
+
+            KernelGlassCircleButton(
+                systemImage: isSavedInCollections ? "checkmark" : "plus",
+                isActive: isSavedInCollections
+            ) {
+                showCollectionPicker = true
+            }
+
+            KernelGlassCircleButton(systemImage: "network") {
+                showServerInfoSheet = true
+            }
+        }
+        .padding(.horizontal, KernelTheme.horizontalPadding)
+        .padding(.top, 22)
+    }
+
+    private var playButtonTitle: String {
+        if !game.isStreamableFormat {
+            return "Bloqueado"
+        }
+        return "Jugar"
+    }
+
+    private var secondaryPillsRow: some View {
+        HStack(spacing: 10) {
+            KernelGlassPillButton(title: "Tráiler", systemImage: "play.fill") {
+                showTrailerSheet = true
+            }
+
+            KernelGlassPillButton(title: "Partidas", systemImage: "externaldrive.fill") {
+                showSavesSheet = true
+            }
+
+            KernelGlassPillButton(title: "Núcleo", systemImage: "gearshape.fill") {
+                showCoreSettingsSheet = true
+            }
+        }
+        .padding(.horizontal, KernelTheme.horizontalPadding)
+        .padding(.top, 14)
+    }
+
+    // MARK: - Launch Preflight Pipeline
+
+    private func handlePlayTapped() {
+        guard game.isStreamableFormat else {
+            showBlockedFormatAlert = true
+            return
+        }
+
+        let missingFiles = systemFilesManager.missingMandatoryRequirements(for: game.console)
+        if !missingFiles.isEmpty {
+            showMissingFilesSheet = true
+            return
+        }
+
+        jitDetector.refresh()
+        if game.requiresJIT && !jitDetector.isJITEnabled {
+            showJITSheet = true
+            return
+        }
+
+        if let advisory = coreLifecycleManager.switchAdvisory(for: game.console) {
+            pendingCoreSwitchAdvisory = advisory
+            return
+        }
+
+        launchVerifiedSession()
+    }
+
+    private func launchVerifiedSession() {
+        catalogService.markPlayed(gameID: game.id)
+        Task {
+            await memoryDietManager.engageGameDietMode()
+            launchGameSession = true
+        }
+    }
+}
+
+// MARK: - Supporting Detail Sheets
+
+private struct AddToCollectionSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(CollectionStore.self) private var collectionStore
+
+    let game: Game
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(collectionStore.manualEditableCollections()) { collection in
+                    let isAdded = collectionStore.contains(gameID: game.id, in: collection.id)
+                    Button {
+                        collectionStore.toggle(gameID: game.id, in: collection.id)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: collection.iconSymbol)
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 24)
+                            Text(collection.name)
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Image(systemName: isAdded ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(isAdded ? KernelTheme.readyGreen : KernelTheme.secondaryText)
+                        }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.06, green: 0.06, blue: 0.07))
+            .navigationTitle("Añadir a colección")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Listo") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+private struct RemoteSourceInspectorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let game: Game
+    let readiness: CoreReadinessState
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Estado del streaming") {
+                    LabeledContent("Disponibilidad") {
+                        KernelReadinessChip(state: readiness)
+                    }
+                    LabeledContent("Formato remoto", value: ".\(game.format.lowercased())")
+                    LabeledContent("Tamaño total", value: game.formattedCloudSize)
+                    LabeledContent("Bloque recomendado", value: game.consoleSpec.defaultBlockSize.shortLabel)
+                }
+
+                Section("Origen remoto (HTTP Range)") {
+                    LabeledContent("Host", value: game.romUrl.host ?? "Desconocido")
+                    Text(game.romUrl.absoluteString)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(KernelTheme.secondaryText)
+                        .textSelection(.enabled)
+                }
+
+                Section("Compartir ficha") {
+                    ShareLink(item: game.romUrl, subject: Text(game.title)) {
+                        Label("Compartir enlace de catálogo", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.06, green: 0.06, blue: 0.07))
+            .navigationTitle("Información de red")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Cerrar") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+private struct TrailerPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let game: Game
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                ZStack {
+                    KernelArtworkImage(
+                        url: game.effectiveBackdropURL,
+                        cornerRadius: 16,
+                        contentMode: .fill
+                    )
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .frame(width: 60, height: 60)
+                        .overlay {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 22))
+                                .foregroundStyle(.white)
+                        }
+                }
+                .padding(.horizontal, 20)
+
+                if let trailerUrl = game.trailerUrl {
+                    Text("Fuente de tráiler configurada:")
+                        .font(.system(size: 13))
+                        .foregroundStyle(KernelTheme.secondaryText)
+                    Text(trailerUrl.absoluteString)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                } else {
+                    Text("Este título no incluye URL de tráiler en el manifiesto JSON.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(KernelTheme.secondaryText)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+
+                Spacer()
+            }
+            .padding(.top, 20)
+            .background(Color(red: 0.06, green: 0.06, blue: 0.07).ignoresSafeArea())
+            .navigationTitle("Tráiler · \(game.title)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Cerrar") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}

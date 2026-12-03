@@ -1,0 +1,158 @@
+import Darwin
+import Foundation
+import Observation
+import QuartzCore
+
+public struct CoreSwitchAdvisory: Identifiable, Equatable, Sendable {
+    public var id: String { "\(residentFramework)->\(targetConsole.rawValue)" }
+    public let residentFramework: String
+    public let targetConsole: ConsoleID
+    public let message: String
+}
+
+/// Manages isolated dynamic `.framework` loading (`dlopen(..., RTLD_NOW | RTLD_LOCAL)`)
+/// guaranteeing at most 1 emulator core is loaded in RAM at any instant (0 MB at rest)
+/// and preventing symbol collisions between MoltenVK, SDL2, and FFmpeg across cores.
+@MainActor
+@Observable
+public final class CoreLifecycleManager {
+    public static let shared = CoreLifecycleManager()
+
+    public private(set) var activeCore: (any EmulatorCoreProtocol)?
+    public private(set) var activeConsole: ConsoleID?
+    public private(set) var activeFrameworkName: String?
+    /// Tracks dynamic frameworks whose runtime cannot be unloaded via `dlclose()` (e.g. MeloVertex / .NET 8).
+    public private(set) var nonUnloadableResidentFrameworks: Set<String> = []
+
+    private var activeDlopenHandle: UnsafeMutableRawPointer?
+
+    private init() {}
+
+    /// Checks whether switching from an already-initialized non-unloadable runtime (like .NET 8 Switch)
+    /// to another heavy core risks exceeding the ~4 GB Jetsam budget on 6 GB devices.
+    public func switchAdvisory(for targetConsole: ConsoleID) -> CoreSwitchAdvisory? {
+        let targetSpec = targetConsole.spec
+        for resident in nonUnloadableResidentFrameworks where resident != targetSpec.frameworkName {
+            return CoreSwitchAdvisory(
+                residentFramework: resident,
+                targetConsole: targetConsole,
+                message: "El núcleo anterior (\(resident)) mantiene su runtime residente en memoria porque no soporta descarga limpia. En dispositivos de 6 GB RAM (límite Jetsam ~4 GB) se recomienda reiniciar KernelPlay antes de iniciar \(targetSpec.displayName)."
+            )
+        }
+        return nil
+    }
+
+    /// Ensures only one core exists at a time: unloads any prior core (calling `dlclose` when supported)
+    /// before dynamically opening the isolated `.framework` for `consoleID`.
+    public func loadCore(for consoleID: ConsoleID) async throws -> any EmulatorCoreProtocol {
+        if activeConsole == consoleID, let existing = activeCore {
+            return existing
+        }
+
+        await unloadActiveCore()
+
+        let spec = consoleID.spec
+        let frameworkURL = Bundle.main.privateFrameworksURL?.appendingPathComponent(spec.frameworkName)
+        let executableName = spec.frameworkName.replacingOccurrences(of: ".framework", with: "")
+        let binaryURL = frameworkURL?.appendingPathComponent(executableName)
+
+        if let binaryURL, FileManager.default.fileExists(atPath: binaryURL.path) {
+            // RTLD_LOCAL isolates internal MoltenVK / SDL2 / FFmpeg symbols per dynamic framework.
+            guard let handle = dlopen(binaryURL.path, RTLD_NOW | RTLD_LOCAL) else {
+                let err = dlerror().map { String(cString: $0) } ?? "Error desconocido de dlopen"
+                throw EmulatorCoreError.dynamicFrameworkLoadFailed(framework: spec.frameworkName, reason: err)
+            }
+            // Verify Phase 3–4 canonical entry point symbol (`kp_create_emulator_core` receiving CSStreamVTable)
+            if dlsym(handle, "kp_create_emulator_core") == nil {
+                // Phase 1/2 stub fallback if dynamic framework doesn't export ABI vtable yet
+            }
+            activeDlopenHandle = handle
+            if !spec.canUnloadCleanly {
+                nonUnloadableResidentFrameworks.insert(spec.frameworkName)
+            }
+        } else if !spec.canUnloadCleanly {
+            // Track non-unloadable simulation state in Phase 1–2 as well so UI advisories are testable.
+            nonUnloadableResidentFrameworks.insert(spec.frameworkName)
+        }
+
+        let adapter = DynamicCorePlaceholderAdapter(spec: spec)
+        activeCore = adapter
+        activeConsole = consoleID
+        activeFrameworkName = spec.frameworkName
+        return adapter
+    }
+
+    public func unloadActiveCore() async {
+        if let core = activeCore {
+            await core.stop()
+        }
+        activeCore = nil
+        let previousConsole = activeConsole
+        activeConsole = nil
+        activeFrameworkName = nil
+
+        if let handle = activeDlopenHandle {
+            if previousConsole?.spec.canUnloadCleanly == true {
+                dlclose(handle)
+            }
+            activeDlopenHandle = nil
+        }
+    }
+}
+
+// MARK: - Phase 1/2 Core Adapter Placeholder (Replaced by Phase 3–4 Framework Entry Points)
+
+private final class DynamicCorePlaceholderAdapter: EmulatorCoreProtocol, @unchecked Sendable {
+    let capabilities: EmulatorCoreCapabilities
+    private(set) var lifecycleState: EmulatorLifecycleState = .idle
+
+    init(spec: ConsoleSpec) {
+        self.capabilities = EmulatorCoreCapabilities(
+            coreIdentifier: spec.id.rawValue,
+            displayName: spec.targetCoreName,
+            frameworkName: spec.frameworkName,
+            tier: spec.tier,
+            supportedConsoles: [spec.id],
+            supportedFormats: spec.supportedFormats,
+            requiresJIT: spec.jitRequirement == .mandatory,
+            supportsSaveStates: true,
+            defaultBlockSizeBytes: spec.defaultBlockSizeBytes,
+            maxRamBufferBytes: spec.maxRamBufferBytes,
+            canUnloadCleanly: spec.canUnloadCleanly,
+            minimumRAMBytes: UInt64(spec.minimumRAMGB) * 1_073_741_824
+        )
+    }
+
+    func prepare(context: CoreLaunchContext) async throws {
+        lifecycleState = .preparingHeader(progress: 0)
+    }
+
+    @MainActor
+    func attachRenderLayer(_ metalLayer: CAMetalLayer) throws {
+        // Phase 3/4 binds CAMetalLayer directly into PPSSPP/Dolphin/MeloVertex.
+    }
+
+    func start() async throws {
+        lifecycleState = .running
+    }
+
+    func pause() async {
+        lifecycleState = .paused
+    }
+
+    func resume() async {
+        lifecycleState = .running
+    }
+
+    func stop() async {
+        lifecycleState = .idle
+    }
+
+    func saveState(to fileURL: URL) async throws {}
+    func loadState(from fileURL: URL) async throws {}
+    func sendInput(_ event: ControllerInputEvent) {}
+
+    func currentFrameTelemetry() -> CoreFrameTelemetry {
+        CoreFrameTelemetry(fps: 60.0, frameTimeMs: 16.6, cpuLoadPercent: 0, jitActive: kp_is_jit_enabled())
+    }
+}

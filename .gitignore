@@ -1,0 +1,27 @@
+# Build & Packaging Artifacts
+build/
+dist-ipa/
+DerivedData/
+*.ipa
+*.xcarchive
+*.xcodeproj/
+*.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+
+# macOS / IDE
+.DS_Store
+xcuserdata/
+*.xcuserstate
+*.swp
+
+# Never commit user-imported proprietary console files or keys
+Documents/
+*.keys
+*.bin
+*.nca
+*.xci
+*.nsp
+*.rvz
+*.iso
+*.cso
+*.chd

@@ -1,0 +1,320 @@
+import Foundation
+import Observation
+import Security
+
+/// Lightweight Keychain helper for storing catalog source credentials (Bearer tokens / WebDAV passwords).
+public enum SourceCredentialStore {
+    private static let service = "com.kernelplay.catalog-credentials"
+
+    public static func saveSecret(_ secret: String, for sourceID: String) {
+        let data = Data(secret.utf8)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: sourceID
+        ]
+        SecItemDelete(query as CFDictionary)
+
+        var insert = query
+        insert[kSecValueData as String] = data
+        SecItemAdd(insert as CFDictionary, nil)
+    }
+
+    public static func loadSecret(for sourceID: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: sourceID,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public static func deleteSecret(for sourceID: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: sourceID
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
+@MainActor
+@Observable
+public final class CatalogService {
+    public static let shared = CatalogService()
+
+    public private(set) var games: [Game] = []
+    public private(set) var sources: [CatalogSource] = []
+    public private(set) var validationSummary: CatalogValidationSummary = .inspect([])
+    public private(set) var isSyncing: Bool = false
+    public private(set) var lastSyncError: String?
+    public private(set) var lastPlayedTimestamps: [String: Date] = [:]
+
+    private let sourcesURL: URL
+    private let historyURL: URL
+
+    private init() {
+        StorageLayout.ensurePersistentDirectoriesExist()
+        self.sourcesURL = StorageLayout.appDataDirectory.appendingPathComponent("catalog_sources.json")
+        self.historyURL = StorageLayout.appDataDirectory.appendingPathComponent("play_history.json")
+        loadPersistedState()
+        loadInitialCatalog()
+    }
+
+    public var heroGames: [Game] {
+        let prioritizedIDs = [
+            "switch-01007EF00011E000",
+            "gamecube-GM8E01",
+            "psp-ULUS10509",
+            "switch-0100000000010000",
+            "ps1-SLUS00707"
+        ]
+        let byID = Dictionary(uniqueKeysWithValues: games.map { ($0.id, $0) })
+        let matched = prioritizedIDs.compactMap { byID[$0] }
+        return matched.isEmpty ? Array(games.prefix(5)) : matched
+    }
+
+    public func games(for consoleID: ConsoleID) -> [Game] {
+        games.filter { $0.console == consoleID }
+    }
+
+    public func lastPlayedRelativeString(for gameID: String) -> String? {
+        guard let date = lastPlayedTimestamps[gameID] else { return nil }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "es_ES")
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: .now)
+    }
+
+    public func markPlayed(gameID: String) {
+        lastPlayedTimestamps[gameID] = .now
+        if let data = try? JSONEncoder().encode(lastPlayedTimestamps) {
+            try? data.write(to: historyURL, options: .atomic)
+        }
+    }
+
+    public func loadInitialCatalog() {
+        if let bundleURL = Bundle.main.url(forResource: "SampleCatalog", withExtension: "json"),
+           let data = try? Data(contentsOf: bundleURL),
+           let manifest = try? JSONDecoder().decode(CatalogManifest.self, from: data) {
+            self.games = manifest.games
+            self.validationSummary = CatalogValidationSummary.inspect(manifest.games)
+            seedInitialPlayHistoryIfNeeded()
+            return
+        }
+
+        // Embedded fallback for SwiftUI Xcode Previews when Bundle.main does not include Resources
+        self.games = Self.previewMockGames
+        self.validationSummary = CatalogValidationSummary.inspect(self.games)
+        seedInitialPlayHistoryIfNeeded()
+    }
+
+    public func addRemoteSource(name: String, manifestURL: URL, authType: SourceAuthType, secret: String?) async {
+        let source = CatalogSource(
+            name: name.isEmpty ? (manifestURL.host ?? "Fuente JSON") : name,
+            manifestURL: manifestURL,
+            authType: authType
+        )
+        if let secret, !secret.isEmpty {
+            SourceCredentialStore.saveSecret(secret, for: source.id)
+        }
+        sources.append(source)
+        persistSources()
+        await syncRemoteSources()
+    }
+
+    public func removeSource(_ source: CatalogSource) {
+        SourceCredentialStore.deleteSecret(for: source.id)
+        sources.removeAll { $0.id == source.id }
+        persistSources()
+    }
+
+    public func syncRemoteSources() async {
+        guard !sources.isEmpty else {
+            loadInitialCatalog()
+            return
+        }
+
+        isSyncing = true
+        lastSyncError = nil
+        defer { isSyncing = false }
+
+        var aggregatedGames: [Game] = []
+        var updatedSources = sources
+
+        for index in updatedSources.indices {
+            var source = updatedSources[index]
+            guard source.isEnabled else { continue }
+
+            do {
+                var request = URLRequest(url: source.manifestURL)
+                request.timeoutInterval = 15
+                if let secret = SourceCredentialStore.loadSecret(for: source.id) {
+                    switch source.authType {
+                    case .bearer:
+                        request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+                    case .basic:
+                        let encoded = Data(secret.utf8).base64EncodedString()
+                        request.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
+                    case .none, .awsSigV4:
+                        break
+                    }
+                }
+
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw URLError(.badServerResponse)
+                }
+
+                let manifest = try JSONDecoder().decode(CatalogManifest.self, from: data)
+                let summary = CatalogValidationSummary.inspect(manifest.games)
+                source.lastSyncedAt = .now
+                source.lastGameCount = manifest.games.count
+                source.lastRejectedFormatCount = summary.rejectedGames.count
+                updatedSources[index] = source
+                aggregatedGames.append(contentsOf: manifest.games)
+            } catch {
+                lastSyncError = "No se pudo sincronizar \(source.name): \(error.localizedDescription)"
+            }
+        }
+
+        sources = updatedSources
+        persistSources()
+
+        if !aggregatedGames.isEmpty {
+            var seen = Set<String>()
+            let deduplicated = aggregatedGames.filter { seen.insert($0.id).inserted }
+            games = deduplicated
+            validationSummary = CatalogValidationSummary.inspect(deduplicated)
+        }
+    }
+
+    private func seedInitialPlayHistoryIfNeeded() {
+        guard lastPlayedTimestamps.isEmpty else { return }
+        lastPlayedTimestamps["switch-01007EF00011E000"] = Date().addingTimeInterval(-7200)
+        lastPlayedTimestamps["gamecube-GM8E01"] = Date().addingTimeInterval(-86_400)
+    }
+
+    private func loadPersistedState() {
+        if let data = try? Data(contentsOf: sourcesURL),
+           let decoded = try? JSONDecoder().decode([CatalogSource].self, from: data) {
+            sources = decoded
+        }
+        if let data = try? Data(contentsOf: historyURL),
+           let decoded = try? JSONDecoder().decode([String: Date].self, from: data) {
+            lastPlayedTimestamps = decoded
+        }
+    }
+
+    private func persistSources() {
+        if let data = try? JSONEncoder().encode(sources) {
+            try? data.write(to: sourcesURL, options: .atomic)
+        }
+    }
+
+    public static let previewMockGames: [Game] = [
+        Game(
+            id: "switch-01007EF00011E000",
+            title: "The Legend of Zelda: Breath of the Wild",
+            console: .switch,
+            releaseDate: "2017-03-03",
+            synopsis: "Despierta tras cien años de letargo en un reino de Hyrule devastado y explora un mundo abierto sin fronteras escalando montañas y resolviendo santuarios ancestrales.",
+            coverUrl: URL(string: "kernel-mock://cover/botw")!,
+            backdropUrl: URL(string: "kernel-mock://backdrop/botw")!,
+            trailerUrl: URL(string: "https://example.com/trailers/botw.mp4"),
+            romUrl: URL(string: "https://cloud.example.invalid/roms/switch/botw.xci")!,
+            format: "xci",
+            fileSizeBytes: 14_415_732_736,
+            requiresJIT: true,
+            genres: ["Aventura", "Mundo abierto", "Acción"],
+            developer: "Nintendo EPD",
+            estimatedPlaytimeHours: 95
+        ),
+        Game(
+            id: "switch-0100000000010000",
+            title: "Super Mario Odyssey",
+            console: .switch,
+            releaseDate: "2017-10-27",
+            synopsis: "Embárcate con Mario y Cappy en un viaje alrededor del mundo a bordo de la nave Odyssey para rescatar a la Princesa Peach.",
+            coverUrl: URL(string: "kernel-mock://cover/odyssey")!,
+            backdropUrl: URL(string: "kernel-mock://backdrop/odyssey")!,
+            romUrl: URL(string: "https://cloud.example.invalid/roms/switch/odyssey.nsp")!,
+            format: "nsp",
+            fileSizeBytes: 6_120_328_396,
+            requiresJIT: true,
+            genres: ["Plataformas", "Aventura"],
+            developer: "Nintendo EPD",
+            estimatedPlaytimeHours: 26
+        ),
+        Game(
+            id: "gamecube-GM8E01",
+            title: "Metroid Prime",
+            console: .gamecube,
+            releaseDate: "2002-11-17",
+            synopsis: "Explora en primera persona los ecosistemas hostiles y las ruinas Chozo del planeta Tallon IV mientras investigas el Phazon.",
+            coverUrl: URL(string: "kernel-mock://cover/metroidprime")!,
+            backdropUrl: URL(string: "kernel-mock://backdrop/metroidprime")!,
+            romUrl: URL(string: "https://cloud.example.invalid/roms/gc/metroid_prime.rvz")!,
+            format: "rvz",
+            fileSizeBytes: 1_449_551_462,
+            requiresJIT: true,
+            genres: ["Aventura", "Sci-Fi"],
+            developer: "Retro Studios",
+            estimatedPlaytimeHours: 16
+        ),
+        Game(
+            id: "psp-ULUS10509",
+            title: "Metal Gear Solid: Peace Walker",
+            console: .psp,
+            releaseDate: "2010-06-08",
+            synopsis: "Dirige a los Militaires Sans Frontières en la Costa Rica de 1974 mediante infiltración táctica y construcción de Mother Base.",
+            coverUrl: URL(string: "kernel-mock://cover/peacewalker")!,
+            backdropUrl: URL(string: "kernel-mock://backdrop/peacewalker")!,
+            romUrl: URL(string: "https://cloud.example.invalid/roms/psp/mgs_pw.cso")!,
+            format: "cso",
+            fileSizeBytes: 1_524_629_504,
+            requiresJIT: false,
+            genres: ["Sigilo", "Acción", "Multijugador"],
+            developer: "Kojima Productions",
+            estimatedPlaytimeHours: 35
+        ),
+        Game(
+            id: "ps1-SLUS00707",
+            title: "Chrono Cross",
+            console: .ps1,
+            releaseDate: "2000-08-15",
+            synopsis: "Cruza entre dos realidades paralelas en el archipiélago de El Nido para descubrir el origen de Serge y reclutar más de 40 aliados.",
+            coverUrl: URL(string: "kernel-mock://cover/chronocross")!,
+            backdropUrl: URL(string: "kernel-mock://backdrop/chronocross")!,
+            romUrl: URL(string: "https://cloud.example.invalid/roms/ps1/chrono_cross.chd")!,
+            format: "chd",
+            fileSizeBytes: 924_844_032,
+            requiresJIT: false,
+            genres: ["JRPG", "Clásico"],
+            developer: "Square",
+            estimatedPlaytimeHours: 40
+        ),
+        Game(
+            id: "snes-CT",
+            title: "Chrono Trigger",
+            console: .snes,
+            releaseDate: "1995-08-11",
+            synopsis: "Viaja desde la prehistoria hasta el fin de los tiempos con Crono y su grupo para impedir la destrucción del planeta por Lavos.",
+            coverUrl: URL(string: "kernel-mock://cover/chronotrigger")!,
+            backdropUrl: URL(string: "kernel-mock://backdrop/chronotrigger")!,
+            romUrl: URL(string: "https://cloud.example.invalid/roms/snes/chrono_trigger.sfc")!,
+            format: "sfc",
+            fileSizeBytes: 4_194_304,
+            requiresJIT: false,
+            genres: ["JRPG", "Clásico"],
+            developer: "Square",
+            estimatedPlaytimeHours: 25
+        )
+    ]
+}
