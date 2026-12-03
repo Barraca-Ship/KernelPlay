@@ -13,6 +13,8 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 *.swp
+__pycache__/
+*.pyc
 
 # Never commit user-imported proprietary console files or keys
 Documents/

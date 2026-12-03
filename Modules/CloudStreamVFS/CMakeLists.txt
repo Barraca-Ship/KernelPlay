@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(CloudStreamVFS LANGUAGES CXX)
+project(CloudStreamVFS LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,12 +34,16 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(csvfs_native_tests
         tests/csvfs_native_tests.cpp
+        ../Cores/KernelCoreLibretro/src/LibretroVfsBridge.cpp
+        ../../KernelPlay/Core/Bridges/SPSCAudioRingBuffer.c
     )
     target_include_directories(csvfs_native_tests
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include
             ${CMAKE_CURRENT_SOURCE_DIR}/src
             ${CMAKE_CURRENT_SOURCE_DIR}/../CoreAdapters/Cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../Cores/KernelCoreLibretro/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../KernelPlay/Core/Bridges
     )
     target_link_libraries(csvfs_native_tests
         PRIVATE

@@ -1,10 +1,13 @@
 #include "cloud_stream_vfs.h"
 #include "PlatformFileIO.hpp"
 #include "CloudStreamReader.hpp"
+#include "LibretroVfsBridge.hpp"
+#include "SPSCAudioRingBuffer.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -526,6 +529,168 @@ bool test_cs_stream_vtable_isolated_reader() {
     return true;
 }
 
+// MARK: - Test 8: Libretro VFS v3 -> CSStreamVTable Bridge & Local Save Isolation
+
+bool test_libretro_vfs_bridge_v3() {
+    const std::string root = make_temp_cache_root("retro_vfs");
+    const std::string saves_dir = make_temp_cache_root("retro_saves");
+    MockTransportState transport_state;
+    CSHttpTransport transport = make_mock_transport(transport_state);
+
+    const uint32_t block_size = 64u * 1024u;
+    CSOpenOptions opts {};
+    opts.game_id = "ps1-chd-stream";
+    opts.remote_url = "https://mock.kernelplay.local/ps1/game.chd";
+    opts.cache_root_dir = root.c_str();
+    opts.disk_cache_limit_bytes = 1024ULL * 1024ULL;
+    opts.block_size_bytes = block_size;
+    opts.pinned_header_bytes = 128ULL * 1024ULL;
+    opts.max_ram_buffer_bytes = 12u * 1024u * 1024u;
+    opts.max_concurrent_downloads = 2;
+    opts.read_ahead_blocks = 0;
+
+    int32_t err = 0;
+    CSVFSHandle handle = csvfs_open(&opts, &transport, &err);
+    CHECK_TRUE(handle != nullptr);
+
+    CSStreamVTable vtable = csvfs_make_vtable(handle);
+    kp_vfs_bridge_set_active_stream(&vtable);
+
+    struct retro_vfs_interface_info too_new{};
+    too_new.required_interface_version = 4;
+    CHECK_TRUE(!kp_vfs_bridge_handle_get_interface(&too_new));
+
+    struct retro_vfs_interface_info v3_info{};
+    v3_info.required_interface_version = 3;
+    CHECK_TRUE(kp_vfs_bridge_handle_get_interface(&v3_info));
+    CHECK_TRUE(v3_info.iface != nullptr);
+    CHECK_EQ(v3_info.required_interface_version, KP_LIBRETRO_VFS_SUPPORTED_VERSION);
+
+    auto* iface = v3_info.iface;
+    CHECK_TRUE(kp_vfs_bridge_is_virtual_path("csvfs://game.chd"));
+    CHECK_TRUE(!kp_vfs_bridge_is_virtual_path("/var/mobile/Saves/save.srm"));
+
+    // Reject write access on remote stream
+    CHECK_TRUE(iface->open("csvfs://game.chd", RETRO_VFS_FILE_ACCESS_WRITE, 0) == nullptr);
+
+    // Remote stat
+    int32_t stat_size = 0;
+    CHECK_EQ(iface->stat("csvfs://game.chd", &stat_size), RETRO_VFS_STAT_IS_VALID);
+    CHECK_EQ(stat_size, INT32_MAX);
+
+    auto* stream = iface->open("csvfs://game.chd", RETRO_VFS_FILE_ACCESS_READ, 0);
+    CHECK_TRUE(stream != nullptr);
+    CHECK_EQ(std::string(iface->get_path(stream)), std::string("csvfs://game.chd"));
+    CHECK_EQ(static_cast<uint64_t>(iface->size(stream)), kVirtual16GBSize);
+    CHECK_EQ(iface->tell(stream), 0);
+
+    // Seek across block boundary & read
+    const uint64_t target_offset = 131072ULL - 128ULL;
+    CHECK_EQ(iface->seek(stream, static_cast<int64_t>(target_offset), RETRO_VFS_SEEK_POSITION_START), static_cast<int64_t>(target_offset));
+    std::vector<uint8_t> buf(512, 0);
+    CHECK_EQ(iface->read(stream, buf.data(), buf.size()), static_cast<int64_t>(buf.size()));
+    for (size_t i = 0; i < buf.size(); ++i) {
+        CHECK_EQ(buf[i], expected_byte(target_offset + i));
+    }
+
+    // Current and end seek checks
+    CHECK_EQ(iface->tell(stream), static_cast<int64_t>(target_offset + buf.size()));
+    CHECK_EQ(iface->seek(stream, -16, RETRO_VFS_SEEK_POSITION_END), static_cast<int64_t>(kVirtual16GBSize - 16ULL));
+    std::vector<uint8_t> tail(32, 0);
+    CHECK_EQ(iface->read(stream, tail.data(), tail.size()), 16);
+    for (size_t i = 0; i < 16; ++i) {
+        CHECK_EQ(tail[i], expected_byte(kVirtual16GBSize - 16ULL + i));
+    }
+
+    // Remote writes must fail safely
+    CHECK_EQ(iface->write(stream, tail.data(), 4), -1);
+    CHECK_EQ(iface->close(stream), 0);
+
+    // Local save directory POSIX passthrough check + isolation after VFS purge
+    const std::string save_file = saves_dir + "/nested/save.srm";
+    auto* local_w = iface->open(save_file.c_str(), RETRO_VFS_FILE_ACCESS_WRITE, 0);
+    CHECK_TRUE(local_w != nullptr);
+    const char payload[] = "KERNELPLAY_SRAM_V1";
+    CHECK_EQ(iface->write(local_w, payload, sizeof(payload)), static_cast<int64_t>(sizeof(payload)));
+    CHECK_EQ(iface->flush(local_w), 0);
+    CHECK_EQ(iface->close(local_w), 0);
+
+    kp_vfs_bridge_clear_active_stream();
+    csvfs_close(handle);
+
+    // Save file MUST remain intact after CloudStreamVFS closes and wipes cache
+    int32_t local_stat_size = 0;
+    CHECK_EQ(iface->stat(save_file.c_str(), &local_stat_size), RETRO_VFS_STAT_IS_VALID);
+    CHECK_EQ(static_cast<size_t>(local_stat_size), sizeof(payload));
+
+    auto* local_r = iface->open(save_file.c_str(), RETRO_VFS_FILE_ACCESS_READ, 0);
+    CHECK_TRUE(local_r != nullptr);
+    char readback[32]{};
+    CHECK_EQ(iface->read(local_r, readback, sizeof(payload)), static_cast<int64_t>(sizeof(payload)));
+    CHECK_EQ(std::string(readback), std::string(payload));
+    CHECK_EQ(iface->close(local_r), 0);
+
+    kernelplay::platform::remove_all_utf8(root);
+    kernelplay::platform::remove_all_utf8(saves_dir);
+    return true;
+}
+
+// MARK: - Test 9: Lock-Free SPSC Audio Ring Buffer + Resampler
+
+bool test_spsc_audio_ring_buffer() {
+    KPAudioRingBuffer* rb = kp_audio_ring_create(128);
+    CHECK_TRUE(rb != nullptr);
+    CHECK_EQ(kp_audio_ring_available_read(rb), static_cast<size_t>(0));
+
+    // Write & wrap-around test (capacity rounds to 128)
+    std::vector<int16_t> input(100 * 2);
+    for (size_t i = 0; i < 100; ++i) {
+        const double phase = static_cast<double>(i) / 100.0 * 6.28318530718;
+        const int16_t val = static_cast<int16_t>(std::sin(phase) * 16000.0);
+        input[i * 2] = val;
+        input[i * 2 + 1] = -val;
+    }
+
+    CHECK_EQ(kp_audio_ring_write(rb, input.data(), 100), static_cast<size_t>(100));
+    CHECK_EQ(kp_audio_ring_available_read(rb), static_cast<size_t>(100));
+
+    // Second write saturates remaining 28 frames without overflowing
+    CHECK_EQ(kp_audio_ring_write(rb, input.data(), 50), static_cast<size_t>(28));
+    CHECK_EQ(kp_audio_ring_available_read(rb), static_cast<size_t>(128));
+
+    // Resample 32768 Hz (GBA) -> 48000 Hz
+    std::vector<float> out_l(96, 0.0f);
+    std::vector<float> out_r(96, 0.0f);
+    const size_t produced_gba = kp_audio_ring_read_resampled_float(
+        rb, out_l.data(), out_r.data(), out_l.size(), 32768.0, 48000.0
+    );
+    CHECK_EQ(produced_gba, out_l.size());
+    for (size_t i = 0; i < produced_gba; ++i) {
+        CHECK_TRUE(std::isfinite(out_l[i]) && std::fabs(out_l[i]) <= 1.0f);
+        CHECK_TRUE(std::isfinite(out_r[i]) && std::fabs(out_r[i]) <= 1.0f);
+    }
+
+    // Wrap-around write after partial drain
+    CHECK_EQ(kp_audio_ring_write(rb, input.data(), 40), static_cast<size_t>(40));
+
+    // Reset clears buffer and resets resampler cleanly
+    kp_audio_ring_reset(rb);
+    CHECK_EQ(kp_audio_ring_available_read(rb), static_cast<size_t>(0));
+
+    // 44100 Hz (PS1) -> 48000 Hz test
+    CHECK_EQ(kp_audio_ring_write(rb, input.data(), 100), static_cast<size_t>(100));
+    std::vector<float> ps1_l(64, 0.0f);
+    std::vector<float> ps1_r(64, 0.0f);
+    const size_t produced_ps1 = kp_audio_ring_read_resampled_float(
+        rb, ps1_l.data(), ps1_r.data(), ps1_l.size(), 44100.0, 48000.0
+    );
+    CHECK_EQ(produced_ps1, ps1_l.size());
+    CHECK_TRUE(std::fabs(ps1_l[12]) > 0.05f);
+
+    kp_audio_ring_destroy(rb);
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -541,7 +706,9 @@ int main() {
         {"Read-ahead & cancellation on random jump", test_read_ahead_and_cancellation_on_random_jump},
         {"Strict 12 MB RAM ceiling (Switch 6 GB profile)", test_strict_12mb_ram_ceiling_switch_profile},
         {"0-byte cleanup on close & crash recovery", test_zero_byte_cleanup_on_close_and_crash_recovery},
-        {"Isolated CSStreamVTable + CloudStreamReader", test_cs_stream_vtable_isolated_reader}
+        {"Isolated CSStreamVTable + CloudStreamReader", test_cs_stream_vtable_isolated_reader},
+        {"Libretro VFS v3 -> CSStreamVTable + POSIX saves", test_libretro_vfs_bridge_v3},
+        {"Lock-free SPSC audio ring buffer + resampler", test_spsc_audio_ring_buffer}
     };
 
     int passed = 0;

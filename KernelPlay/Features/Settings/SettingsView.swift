@@ -58,19 +58,35 @@ public struct SettingsView: View {
                         .foregroundStyle(KernelTheme.secondaryText)
                 } else {
                     ForEach(catalogService.sources) { source in
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(source.name)
-                                    .font(.system(size: 15, weight: .semibold))
-                                Spacer()
-                                Text(source.authType.rawValue.uppercased())
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(KernelTheme.secondaryText)
+                                Toggle(isOn: Binding(
+                                    get: { source.isEnabled },
+                                    set: { catalogService.setSourceEnabled(id: source.id, isEnabled: $0) }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(source.name)
+                                                .font(.system(size: 15, weight: .semibold))
+                                            Text(source.authType.rawValue.uppercased())
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(KernelTheme.secondaryText)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(Color.white.opacity(0.08)))
+                                        }
+                                        Text(source.manifestURL.absoluteString)
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundStyle(KernelTheme.secondaryText)
+                                            .lineLimit(1)
+                                        if source.lastGameCount > 0 {
+                                            Text("\(source.lastGameCount) títulos cargados")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(KernelTheme.readyGreen)
+                                        }
+                                    }
+                                }
                             }
-                            Text(source.manifestURL.absoluteString)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(KernelTheme.secondaryText)
-                                .lineLimit(1)
                             if source.lastRejectedFormatCount > 0 {
                                 Text("\(source.lastRejectedFormatCount) archivo(s) con formato sólido (.zip/.nsz) rechazado(s).")
                                     .font(.system(size: 11))
@@ -85,10 +101,16 @@ public struct SettingsView: View {
                     }
                 }
 
+                if let syncError = catalogService.lastSyncError {
+                    Text(syncError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(KernelTheme.alertRed)
+                }
+
                 Button {
                     showAddSourceSheet = true
                 } label: {
-                    Label("Añadir manifiesto JSON", systemImage: "plus.circle.fill")
+                    Label("Añadir manifiesto JSON (LAN / Nube)", systemImage: "plus.circle.fill")
                 }
 
                 if !catalogService.sources.isEmpty {
@@ -96,7 +118,7 @@ public struct SettingsView: View {
                         Task { await catalogService.syncRemoteSources() }
                     } label: {
                         HStack {
-                            Label("Sincronizar catálogos", systemImage: "arrow.triangle.2.circlepath")
+                            Label("Recargar catálogos ahora", systemImage: "arrow.triangle.2.circlepath")
                             if catalogService.isSyncing {
                                 Spacer()
                                 ProgressView()
@@ -175,8 +197,8 @@ private struct AddCatalogSourceSheet: View {
         NavigationStack {
             Form {
                 Section("Servidor de manifiesto") {
-                    TextField("Nombre (ej. Mi Nube Switch)", text: $name)
-                    TextField("https://mi-servidor/catalog.json", text: $urlString)
+                    TextField("Nombre (ej. Mi PC Windows)", text: $name)
+                    TextField("http://192.168.1.X:8080/catalog.json", text: $urlString)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

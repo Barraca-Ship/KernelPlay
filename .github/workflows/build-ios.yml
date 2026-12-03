@@ -36,6 +36,17 @@ jobs:
       - name: Generate Xcode Project
         run: xcodegen generate
 
+      - name: Restore Cached Libretro iOS arm64 Cores
+        uses: actions/cache@v4
+        with:
+          path: build/Cores/iphoneos
+          key: libretro-cores-ios-v1-mgba-1cf9aba0-pcsx-921faa09
+
+      - name: Build & Verify Libretro iOS arm64 Cores (mGBA + PCSX-ReARMed)
+        run: |
+          chmod +x scripts/build_libretro_cores_ios.sh
+          bash scripts/build_libretro_cores_ios.sh build/Cores/iphoneos build/CoreSources
+
       - name: Select Available iPhone Simulator
         id: sim
         run: |
@@ -84,6 +95,28 @@ jobs:
           rm -rf build/ipa_stage
           mkdir -p build/ipa_stage/Payload
           cp -R build/DerivedData/Build/Products/Release-iphoneos/KernelPlay.app build/ipa_stage/Payload/
+          mkdir -p build/ipa_stage/Payload/KernelPlay.app/Frameworks
+          cp -R build/Cores/iphoneos/CoreMGBA.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/CorePCSXReARMed.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+
+          echo "=== Verifying Embedded arm64 Frameworks in KernelPlay.app/Frameworks ==="
+          for fw in KernelCoreLibretro CoreMGBA CorePCSXReARMed; do
+            BIN="build/ipa_stage/Payload/KernelPlay.app/Frameworks/${fw}.framework/${fw}"
+            test -f "$BIN"
+            LIPO_OUT="$(lipo -info "$BIN")"
+            echo "$LIPO_OUT"
+            if [[ "$LIPO_OUT" != *"arm64"* ]]; then
+              echo "ERROR: $BIN is not arm64!" >&2
+              exit 1
+            fi
+            OTOOL_OUT="$(otool -L "$BIN")"
+            echo "$OTOOL_OUT"
+            if echo "$OTOOL_OUT" | grep -qE "(/opt/homebrew|/usr/local|/Users/)"; then
+              echo "ERROR: $BIN contains non-portable host library paths!" >&2
+              exit 1
+            fi
+          done
+
           cd build/ipa_stage
           zip -r -y -0 ../KernelPlay.ipa Payload
 

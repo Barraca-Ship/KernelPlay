@@ -10,6 +10,14 @@ private struct SendableBridgeContext: @unchecked Sendable {
     let box: CTransportBridgeBox
 }
 
+public struct SendableCSStreamVTable: @unchecked Sendable {
+    public let vtable: CSStreamVTable
+
+    public init(vtable: CSStreamVTable) {
+        self.vtable = vtable
+    }
+}
+
 /// Swift `StreamVFSProtocol` implementation backed by the C++17 `CloudStreamVFS` engine (`csvfs_*` C ABI)
 /// and an injected `CloudRangeTransportProvider` (by default `AppleURLSessionTransport` using native HTTP/2/3).
 public actor NativeCloudStreamVFS: StreamVFSProtocol {
@@ -190,6 +198,11 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
     public func makeStreamVTable() -> CSStreamVTable? {
         guard let handle else { return nil }
         return csvfs_make_vtable(handle)
+    }
+
+    public func makeSendableStreamVTable() -> SendableCSStreamVTable? {
+        guard let vtable = makeStreamVTable() else { return nil }
+        return SendableCSStreamVTable(vtable: vtable)
     }
 
     public func closeAndPurge(gameID: String) async {

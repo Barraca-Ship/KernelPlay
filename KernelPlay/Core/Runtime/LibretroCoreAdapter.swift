@@ -1,0 +1,539 @@
+import CCloudStreamVFS
+import Foundation
+import QuartzCore
+import UIKit
+
+private final class SwiftStreamFallbackBox: @unchecked Sendable {
+    let vfs: any StreamVFSProtocol
+    let totalSize: Int64
+    let blockSize: UInt32
+
+    init(vfs: any StreamVFSProtocol, totalSize: Int64, blockSize: UInt32) {
+        self.vfs = vfs
+        self.totalSize = totalSize
+        self.blockSize = blockSize
+    }
+}
+
+private struct SendableCorePointer: @unchecked Sendable {
+    let fn: KPCreateEmulatorCoreFn
+}
+
+private struct SendableCoreVTable: @unchecked Sendable {
+    let vtable: KPEmulatorCoreVTable
+}
+
+private struct SendableVTableBox: @unchecked Sendable {
+    let vtable: CSStreamVTable
+}
+
+public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendable {
+    public let capabilities: EmulatorCoreCapabilities
+    public let renderer: MetalVideoRenderer
+    public let audioOutput: CoreAudioOutput
+    public let inputManager: ControllerInputManager
+
+    private let stateLock = NSLock()
+    private var _lifecycleState: EmulatorLifecycleState = .idle
+    public var lifecycleState: EmulatorLifecycleState {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _lifecycleState
+    }
+
+    private let entryFnBox: SendableCorePointer
+    private var context: CoreLaunchContext?
+    private weak var attachedMetalLayer: CAMetalLayer?
+    private var coreVTableBox: SendableCoreVTable?
+    private var fallbackStreamBoxUnmanaged: Unmanaged<SwiftStreamFallbackBox>?
+
+    private var nominalFPS: Double = 60.0
+    private var autoSaveTask: Task<Void, Never>?
+    private var appObservers: [NSObjectProtocol] = []
+
+    public init(
+        spec: ConsoleSpec,
+        entryPoint: KPCreateEmulatorCoreFn,
+        initialNearestFilter: Bool = true
+    ) {
+        self.capabilities = spec
+        self.entryFnBox = SendableCorePointer(fn: entryPoint)
+        self.renderer = MetalVideoRenderer(useNearestFilter: initialNearestFilter)
+        self.audioOutput = CoreAudioOutput(capacityFrames: 8192, initialSourceRate: 44_100.0)
+        self.inputManager = ControllerInputManager()
+    }
+
+    deinit {
+        for observer in appObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        fallbackStreamBoxUnmanaged?.release()
+    }
+
+    public func prepare(context: CoreLaunchContext) async throws {
+        setState(.preparingHeader(progress: 0.0))
+        stateLock.lock()
+        self.context = context
+        stateLock.unlock()
+    }
+
+    @MainActor
+    public func attachRenderLayer(_ metalLayer: CAMetalLayer) throws {
+        stateLock.lock()
+        self.attachedMetalLayer = metalLayer
+        let existingVTable = coreVTableBox?.vtable
+        stateLock.unlock()
+
+        renderer.attach(layer: metalLayer)
+        if let existingVTable, let instance = existingVTable.instance, let attachFn = existingVTable.attach_metal_layer {
+            _ = attachFn(instance, Unmanaged.passUnretained(metalLayer).toOpaque())
+        }
+    }
+
+    public func start() async throws {
+        stateLock.lock()
+        let launchContext = self.context
+        let metalLayerPtr: UnsafeMutableRawPointer? = attachedMetalLayer.map {
+            Unmanaged.passUnretained($0).toOpaque()
+        }
+        stateLock.unlock()
+
+        guard let launchContext else {
+            throw EmulatorCoreError.coreNotPrepared
+        }
+
+        guard let subCoreBinaryURL = Self.subCoreBinaryURL(for: launchContext.game.console),
+              FileManager.default.fileExists(atPath: subCoreBinaryURL.path) else {
+            throw EmulatorCoreError.dynamicFrameworkLoadFailed(
+                framework: Self.subCoreFrameworkName(for: launchContext.game.console),
+                reason: "El framework del sub-núcleo no está embebido en Payload/KernelPlay.app/Frameworks."
+            )
+        }
+
+        let streamVTableBox = await resolveStreamVTable(for: launchContext)
+        let savesDir = launchContext.configuration.savesDirectory
+        let systemDir = launchContext.configuration.systemFilesDirectory
+        let fallbackSystemDir = StorageLayout.documentsRoot.appendingPathComponent("System", isDirectory: true)
+        let shaderDir = launchContext.configuration.shaderCacheDirectory
+        try? FileManager.default.createDirectory(at: savesDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: systemDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: fallbackSystemDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: shaderDir, withIntermediateDirectories: true)
+
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        let entryFn = self.entryFnBox.fn
+
+        let createResult: (Int32, SendableCoreVTable?) = await Task.detached(priority: .userInitiated) {
+            var vtable = KPEmulatorCoreVTable()
+            let code: Int32 = subCoreBinaryURL.path.withCString { corePathC in
+                launchContext.game.id.withCString { gameIdC in
+                    launchContext.game.fileExtension.withCString { extC in
+                        savesDir.path.withCString { savesC in
+                            systemDir.path.withCString { sysC in
+                                fallbackSystemDir.path.withCString { fallbackSysC in
+                                    shaderDir.path.withCString { shaderC in
+                                        var params = KPCoreInitParams(
+                                            abi_version: KERNEL_CORE_ABI_VERSION,
+                                            rom_stream: streamVTableBox.vtable,
+                                            core_library_path: corePathC,
+                                            game_id: gameIdC,
+                                            rom_format: extC,
+                                            saves_dir: savesC,
+                                            system_files_dir: sysC,
+                                            fallback_system_dir: fallbackSysC,
+                                            shader_cache_dir: shaderC,
+                                            metal_layer: metalLayerPtr,
+                                            resolution_scale: launchContext.configuration.resolutionScale,
+                                            callback_context: selfPtr,
+                                            on_video_frame: { ctx, data, width, height, pitch, pixelFmt, aspect in
+                                                guard let ctx, let data else { return }
+                                                let adapter = Unmanaged<LibretroCoreAdapter>.fromOpaque(ctx).takeUnretainedValue()
+                                                if aspect > 0.05 {
+                                                    adapter.renderer.updateAspectRatio(Float(aspect))
+                                                }
+                                                adapter.renderer.renderFrame(
+                                                    data: data,
+                                                    width: Int(width),
+                                                    height: Int(height),
+                                                    pitch: pitch,
+                                                    pixelFormat: pixelFmt
+                                                )
+                                            },
+                                            on_audio_samples: { ctx, frames, count in
+                                                guard let ctx, let frames, count > 0 else { return count }
+                                                let adapter = Unmanaged<LibretroCoreAdapter>.fromOpaque(ctx).takeUnretainedValue()
+                                                adapter.audioOutput.pushSamples(frames, frameCount: count)
+                                                return count
+                                            },
+                                            on_av_info: { ctx, fps, sampleRate, _, _, aspect in
+                                                guard let ctx else { return }
+                                                let adapter = Unmanaged<LibretroCoreAdapter>.fromOpaque(ctx).takeUnretainedValue()
+                                                adapter.stateLock.lock()
+                                                if fps > 1.0 {
+                                                    adapter.nominalFPS = fps
+                                                }
+                                                adapter.stateLock.unlock()
+                                                if aspect > 0.05 {
+                                                    adapter.renderer.updateAspectRatio(Float(aspect))
+                                                }
+                                                if sampleRate > 1000.0 {
+                                                    adapter.audioOutput.setSourceSampleRate(sampleRate)
+                                                }
+                                            },
+                                            on_input_poll: { ctx in
+                                                guard let ctx else { return }
+                                                let adapter = Unmanaged<LibretroCoreAdapter>.fromOpaque(ctx).takeUnretainedValue()
+                                                adapter.inputManager.pollPhysicalControllers()
+                                            },
+                                            on_input_state: { ctx, port, device, index, id in
+                                                guard let ctx else { return 0 }
+                                                let adapter = Unmanaged<LibretroCoreAdapter>.fromOpaque(ctx).takeUnretainedValue()
+                                                return adapter.inputManager.readInputState(
+                                                    port: port,
+                                                    device: device,
+                                                    index: index,
+                                                    id: id
+                                                )
+                                            }
+                                        )
+                                        return entryFn(&params, &vtable)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return (code, code == 0 ? SendableCoreVTable(vtable: vtable) : nil)
+        }.value
+
+        guard createResult.0 == 0, let createdBox = createResult.1 else {
+            throw EmulatorCoreError.dynamicFrameworkLoadFailed(
+                framework: capabilities.frameworkName,
+                reason: "kp_create_emulator_core devolvió error \(createResult.0)."
+            )
+        }
+
+        stateLock.lock()
+        self.coreVTableBox = createdBox
+        stateLock.unlock()
+
+        renderer.setPaused(false)
+        audioOutput.start()
+
+        let startCode: Int32 = await Task.detached(priority: .userInitiated) {
+            guard let instance = createdBox.vtable.instance, let startFn = createdBox.vtable.start else {
+                return -1
+            }
+            return startFn(instance)
+        }.value
+
+        if startCode != 0 {
+            audioOutput.stop()
+            renderer.teardown()
+            await Task.detached(priority: .userInitiated) {
+                if let instance = createdBox.vtable.instance {
+                    createdBox.vtable.destroy?(instance)
+                }
+            }.value
+            stateLock.lock()
+            self.coreVTableBox = nil
+            stateLock.unlock()
+            setState(.failed("Error al iniciar la ROM en libretro (código \(startCode))."))
+            throw EmulatorCoreError.dynamicFrameworkLoadFailed(
+                framework: Self.subCoreFrameworkName(for: launchContext.game.console),
+                reason: "retro_load_game falló (código \(startCode)). Verifica formato de ROM o BIOS."
+            )
+        }
+
+        setState(.running)
+        startMaintenanceTasks()
+    }
+
+    public func pause() async {
+        setState(.paused)
+        renderer.setPaused(true)
+        audioOutput.pause()
+
+        stateLock.lock()
+        let box = coreVTableBox
+        stateLock.unlock()
+
+        if let box, let instance = box.vtable.instance {
+            await Task.detached(priority: .userInitiated) {
+                box.vtable.pause?(instance)
+            }.value
+        }
+    }
+
+    public func resume() async {
+        stateLock.lock()
+        let box = coreVTableBox
+        stateLock.unlock()
+
+        renderer.setPaused(false)
+        audioOutput.resume()
+
+        if let box, let instance = box.vtable.instance {
+            await Task.detached(priority: .userInitiated) {
+                box.vtable.resume?(instance)
+            }.value
+        }
+        setState(.running)
+    }
+
+    public func stop() async {
+        setState(.stopping)
+        stopMaintenanceTasks()
+
+        renderer.setPaused(true)
+        audioOutput.stop()
+        inputManager.reset()
+
+        stateLock.lock()
+        let box = coreVTableBox
+        self.coreVTableBox = nil
+        let retainedFallback = fallbackStreamBoxUnmanaged
+        self.fallbackStreamBoxUnmanaged = nil
+        stateLock.unlock()
+
+        if let box, let instance = box.vtable.instance {
+            await Task.detached(priority: .userInitiated) {
+                box.vtable.stop?(instance)
+                box.vtable.destroy?(instance)
+            }.value
+        }
+
+        retainedFallback?.release()
+        renderer.teardown()
+        setState(.idle)
+    }
+
+    public func saveState(to fileURL: URL) async throws {
+        stateLock.lock()
+        let box = coreVTableBox
+        stateLock.unlock()
+        guard let box, let instance = box.vtable.instance, let saveFn = box.vtable.save_state else {
+            throw EmulatorCoreError.coreNotPrepared
+        }
+        let status = await Task.detached(priority: .userInitiated) {
+            fileURL.path.withCString { pathC in
+                saveFn(instance, pathC)
+            }
+        }.value
+        if status != 0 {
+            throw EmulatorCoreError.dynamicFrameworkLoadFailed(
+                framework: capabilities.frameworkName,
+                reason: "No se pudo guardar el estado rápido (código \(status))."
+            )
+        }
+    }
+
+    public func loadState(from fileURL: URL) async throws {
+        stateLock.lock()
+        let box = coreVTableBox
+        stateLock.unlock()
+        guard let box, let instance = box.vtable.instance, let loadFn = box.vtable.load_state else {
+            throw EmulatorCoreError.coreNotPrepared
+        }
+        let status = await Task.detached(priority: .userInitiated) {
+            fileURL.path.withCString { pathC in
+                loadFn(instance, pathC)
+            }
+        }.value
+        if status != 0 {
+            throw EmulatorCoreError.dynamicFrameworkLoadFailed(
+                framework: capabilities.frameworkName,
+                reason: "No existe un estado guardado válido o es incompatible (código \(status))."
+            )
+        }
+    }
+
+    public func saveSRAM() async {
+        stateLock.lock()
+        let box = coreVTableBox
+        stateLock.unlock()
+        guard let box, let instance = box.vtable.instance, let sramFn = box.vtable.save_sram else {
+            return
+        }
+        await Task.detached(priority: .utility) {
+            _ = sramFn(instance)
+        }.value
+    }
+
+    public func setVideoFilterNearest(_ nearest: Bool) {
+        renderer.setNearestFilter(nearest)
+    }
+
+    public func sendInput(_ event: ControllerInputEvent) {
+        inputManager.handleVirtualInput(event)
+    }
+
+    public func currentFrameTelemetry() -> CoreFrameTelemetry {
+        stateLock.lock()
+        let box = coreVTableBox
+        let state = _lifecycleState
+        let defaultFPS = nominalFPS
+        stateLock.unlock()
+
+        var fps: Double = 0
+        if state == .running, let box, let instance = box.vtable.instance, let fpsFn = box.vtable.get_current_fps {
+            fps = fpsFn(instance)
+            if fps <= 0.01 {
+                fps = defaultFPS
+            }
+        }
+        let frameTime = fps > 0.1 ? (1000.0 / fps) : 0
+        return CoreFrameTelemetry(
+            fps: fps,
+            frameTimeMs: frameTime,
+            cpuLoadPercent: 0,
+            jitActive: false
+        )
+    }
+
+    // MARK: - Sub-core Paths & Stream VTable Resolution
+
+    public static func subCoreFrameworkName(for console: ConsoleID) -> String {
+        switch console {
+        case .gba:
+            return "CoreMGBA.framework"
+        case .ps1:
+            return "CorePCSXReARMed.framework"
+        default:
+            return "CoreMGBA.framework"
+        }
+    }
+
+    private static func subCoreBinaryURL(for console: ConsoleID) -> URL? {
+        let fwName = subCoreFrameworkName(for: console)
+        let exeName = fwName.replacingOccurrences(of: ".framework", with: "")
+        return Bundle.main.privateFrameworksURL?
+            .appendingPathComponent(fwName, isDirectory: true)
+            .appendingPathComponent(exeName, isDirectory: false)
+    }
+
+    private func resolveStreamVTable(for launchContext: CoreLaunchContext) async -> SendableVTableBox {
+        if let native = launchContext.streamVFS as? NativeCloudStreamVFS,
+           let sendable = await native.makeSendableStreamVTable() {
+            return SendableVTableBox(vtable: sendable.vtable)
+        }
+
+        let box = SwiftStreamFallbackBox(
+            vfs: launchContext.streamVFS,
+            totalSize: launchContext.remoteDescriptor.totalSizeBytes,
+            blockSize: UInt32(launchContext.game.consoleSpec.defaultBlockSizeBytes)
+        )
+        let retained = Unmanaged.passRetained(box)
+        stateLock.lock()
+        fallbackStreamBoxUnmanaged?.release()
+        fallbackStreamBoxUnmanaged = retained
+        stateLock.unlock()
+
+        let vtable = CSStreamVTable(
+            context: retained.toOpaque(),
+            read: { ctx, offset, dest, length in
+                guard let ctx, let dest else { return -1 }
+                if length == 0 { return 0 }
+                let box = Unmanaged<SwiftStreamFallbackBox>.fromOpaque(ctx).takeUnretainedValue()
+                let sem = DispatchSemaphore(value: 0)
+                final class ResultHolder: @unchecked Sendable {
+                    var bytesRead: Int64 = -1
+                }
+                let holder = ResultHolder()
+                let destPtr = UnsafeMutableRawPointer(dest)
+                let copyableLen = length
+                Task.detached(priority: .userInitiated) {
+                    do {
+                        let data = try await box.vfs.readData(offset: Int64(offset), length: copyableLen)
+                        data.copyBytes(to: destPtr.assumingMemoryBound(to: UInt8.self), count: data.count)
+                        holder.bytesRead = Int64(data.count)
+                    } catch {
+                        holder.bytesRead = -2
+                    }
+                    sem.signal()
+                }
+                sem.wait()
+                return holder.bytesRead
+            },
+            get_size: { ctx in
+                guard let ctx else { return -1 }
+                let box = Unmanaged<SwiftStreamFallbackBox>.fromOpaque(ctx).takeUnretainedValue()
+                return box.totalSize
+            },
+            get_block_size: { ctx in
+                guard let ctx else { return 1024 * 1024 }
+                let box = Unmanaged<SwiftStreamFallbackBox>.fromOpaque(ctx).takeUnretainedValue()
+                return box.blockSize
+            },
+            get_telemetry: nil
+        )
+        return SendableVTableBox(vtable: vtable)
+    }
+
+    // MARK: - Maintenance & Lifecycle Observers
+
+    private func setState(_ newState: EmulatorLifecycleState) {
+        stateLock.lock()
+        _lifecycleState = newState
+        stateLock.unlock()
+    }
+
+    private func startMaintenanceTasks() {
+        stopMaintenanceTasks()
+
+        autoSaveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                if Task.isCancelled { break }
+                guard let self else { break }
+                if self.lifecycleState == .running {
+                    await self.saveSRAM()
+                }
+            }
+        }
+
+        let center = NotificationCenter.default
+        let resignObs = center.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.renderer.setPaused(true)
+            self.audioOutput.pause()
+            Task { await self.saveSRAM() }
+        }
+        let activeObs = center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            if self.lifecycleState == .running {
+                self.renderer.setPaused(false)
+                self.audioOutput.resume()
+            }
+        }
+        let bgObs = center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.renderer.setPaused(true)
+            self.audioOutput.pause()
+            Task { await self.saveSRAM() }
+        }
+        appObservers = [resignObs, activeObs, bgObs]
+    }
+
+    private func stopMaintenanceTasks() {
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        for observer in appObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        appObservers.removeAll()
+    }
+}

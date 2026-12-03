@@ -85,10 +85,10 @@ public struct SystemKeyRequirement: Identifiable, Hashable, Codable, Sendable {
             displayName: "PS1 BIOS (scph5501.bin)",
             expectedFileNames: ["scph5501.bin", "scph5500.bin", "scph5502.bin", "scph1001.bin"],
             allowedExtensions: ["bin", "rom"],
-            isMandatory: true,
+            isMandatory: false,
             minimumByteCount: 524_288,
             exactByteCount: 524_288,
-            helpSummary: "Imagen BIOS oficial de 512 KB exactos extraída de tu PlayStation."
+            helpSummary: "Opcional (PCSX-ReARMed incluye HLE BIOS integrada); importar tu scph5501.bin de 512 KB mejora la compatibilidad."
         ),
         SystemKeyRequirement(
             id: "nds-bios",

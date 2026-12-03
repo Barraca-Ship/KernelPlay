@@ -429,4 +429,51 @@ final class CloudStreamVFSTests: XCTestCase {
         XCTAssertLessThanOrEqual(telemetry.disk_cache_used_bytes, diskLimit)
         XCTAssertGreaterThan(telemetry.evicted_block_count, 0)
     }
+
+    // MARK: - Phase 3: KernelCoreLibretro dlopen ABI, Audio & RetroPad Input Tests
+
+    func testKernelCoreLibretroFrameworkLoadsDynamically() async throws {
+        let core = try await CoreLifecycleManager.shared.loadCore(for: .gba)
+        XCTAssertTrue(core is LibretroCoreAdapter, "KernelCoreLibretro.framework must instantiate LibretroCoreAdapter via kp_create_emulator_core")
+        XCTAssertEqual(core.capabilities.frameworkName, "KernelCoreLibretro.framework")
+        XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .gba), "CoreMGBA.framework")
+        XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .ps1), "CorePCSXReARMed.framework")
+        await CoreLifecycleManager.shared.unloadActiveCore()
+    }
+
+    func testControllerInputManagerRetroPadMapping() {
+        let manager = ControllerInputManager()
+        manager.handleVirtualInput(.buttonChanged(.b, pressed: true, value: 1.0))
+        manager.handleVirtualInput(.buttonChanged(.a, pressed: true, value: 1.0))
+        manager.handleVirtualInput(.buttonChanged(.start, pressed: true, value: 1.0))
+        manager.handleVirtualInput(.buttonChanged(.l1, pressed: true, value: 1.0))
+
+        XCTAssertEqual(manager.readInputState(port: 0, device: 1, index: 0, id: 0), 1) // RETRO_DEVICE_ID_JOYPAD_B
+        XCTAssertEqual(manager.readInputState(port: 0, device: 1, index: 0, id: 8), 1) // RETRO_DEVICE_ID_JOYPAD_A
+        XCTAssertEqual(manager.readInputState(port: 0, device: 1, index: 0, id: 3), 1) // START
+        XCTAssertEqual(manager.readInputState(port: 0, device: 1, index: 0, id: 10), 1) // L1
+        XCTAssertEqual(manager.readInputState(port: 0, device: 1, index: 0, id: 9), 0) // X unpressed
+
+        let mask = manager.readInputState(port: 0, device: 1, index: 0, id: 256)
+        let expected = Int16((1 << 0) | (1 << 8) | (1 << 3) | (1 << 10))
+        XCTAssertEqual(mask, expected)
+
+        manager.handleVirtualInput(.buttonChanged(.b, pressed: false, value: 0.0))
+        XCTAssertEqual(manager.readInputState(port: 0, device: 1, index: 0, id: 0), 0)
+        manager.reset()
+        XCTAssertEqual(manager.readInputState(port: 0, device: 1, index: 0, id: 256), 0)
+    }
+
+    func testCoreAudioOutputRingFeed() {
+        let audio = CoreAudioOutput(capacityFrames: 256, initialSourceRate: 32768.0)
+        audio.setSourceSampleRate(44100.0)
+        let frames: [Int16] = [1000, -1000, 2000, -2000, 3000, -3000]
+        frames.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress {
+                audio.pushSamples(base, frameCount: 3)
+            }
+        }
+        audio.pause()
+        audio.stop()
+    }
 }

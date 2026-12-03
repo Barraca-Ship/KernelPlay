@@ -55,6 +55,7 @@ public final class CatalogService {
     public private(set) var isSyncing: Bool = false
     public private(set) var lastSyncError: String?
     public private(set) var lastPlayedTimestamps: [String: Date] = [:]
+    private var gameCredentials: [String: StreamAuthCredential] = [:]
 
     private let sourcesURL: URL
     private let historyURL: URL
@@ -65,6 +66,13 @@ public final class CatalogService {
         self.historyURL = StorageLayout.appDataDirectory.appendingPathComponent("play_history.json")
         loadPersistedState()
         loadInitialCatalog()
+        if sources.contains(where: \.isEnabled) {
+            Task { await syncRemoteSources() }
+        }
+    }
+
+    public func authCredential(for gameID: String) -> StreamAuthCredential {
+        gameCredentials[gameID] ?? .none
     }
 
     public var heroGames: [Game] {
@@ -133,10 +141,21 @@ public final class CatalogService {
         SourceCredentialStore.deleteSecret(for: source.id)
         sources.removeAll { $0.id == source.id }
         persistSources()
+        Task { await syncRemoteSources() }
+    }
+
+    public func setSourceEnabled(id: String, isEnabled: Bool) {
+        guard let idx = sources.firstIndex(where: { $0.id == id }) else { return }
+        sources[idx].isEnabled = isEnabled
+        persistSources()
+        Task { await syncRemoteSources() }
     }
 
     public func syncRemoteSources() async {
-        guard !sources.isEmpty else {
+        let activeSources = sources.filter(\.isEnabled)
+        guard !activeSources.isEmpty else {
+            gameCredentials.removeAll()
+            lastSyncError = nil
             loadInitialCatalog()
             return
         }
@@ -146,6 +165,7 @@ public final class CatalogService {
         defer { isSyncing = false }
 
         var aggregatedGames: [Game] = []
+        var newCredentials: [String: StreamAuthCredential] = [:]
         var updatedSources = sources
 
         for index in updatedSources.indices {
@@ -154,14 +174,22 @@ public final class CatalogService {
 
             do {
                 var request = URLRequest(url: source.manifestURL)
-                request.timeoutInterval = 15
-                if let secret = SourceCredentialStore.loadSecret(for: source.id) {
+                request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                request.timeoutInterval = 12
+                let secret = SourceCredentialStore.loadSecret(for: source.id)
+                var credential: StreamAuthCredential = .none
+                if let secret, !secret.isEmpty {
                     switch source.authType {
                     case .bearer:
                         request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+                        credential = .bearer(token: secret)
                     case .basic:
                         let encoded = Data(secret.utf8).base64EncodedString()
                         request.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
+                        let parts = secret.split(separator: ":", maxSplits: 1)
+                        if parts.count == 2 {
+                            credential = .basic(username: String(parts[0]), password: String(parts[1]))
+                        }
                     case .none, .awsSigV4:
                         break
                     }
@@ -178,6 +206,9 @@ public final class CatalogService {
                 source.lastGameCount = manifest.games.count
                 source.lastRejectedFormatCount = summary.rejectedGames.count
                 updatedSources[index] = source
+                for g in manifest.games {
+                    newCredentials[g.id] = credential
+                }
                 aggregatedGames.append(contentsOf: manifest.games)
             } catch {
                 lastSyncError = "No se pudo sincronizar \(source.name): \(error.localizedDescription)"
@@ -190,6 +221,7 @@ public final class CatalogService {
         if !aggregatedGames.isEmpty {
             var seen = Set<String>()
             let deduplicated = aggregatedGames.filter { seen.insert($0.id).inserted }
+            gameCredentials = newCredentials
             games = deduplicated
             validationSummary = CatalogValidationSummary.inspect(deduplicated)
         }

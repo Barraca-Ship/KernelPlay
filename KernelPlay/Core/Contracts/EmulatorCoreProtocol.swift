@@ -209,7 +209,14 @@ public protocol EmulatorCoreProtocol: AnyObject, Sendable {
 
     func saveState(to fileURL: URL) async throws
     func loadState(from fileURL: URL) async throws
+    func saveSRAM() async
+    func setVideoFilterNearest(_ nearest: Bool)
 
     func sendInput(_ event: ControllerInputEvent)
     func currentFrameTelemetry() -> CoreFrameTelemetry
+}
+
+public extension EmulatorCoreProtocol {
+    func saveSRAM() async {}
+    func setVideoFilterNearest(_ nearest: Bool) {}
 }

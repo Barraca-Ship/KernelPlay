@@ -56,26 +56,46 @@ public final class CoreLifecycleManager {
         let executableName = spec.frameworkName.replacingOccurrences(of: ".framework", with: "")
         let binaryURL = frameworkURL?.appendingPathComponent(executableName)
 
+        var adapter: any EmulatorCoreProtocol = DynamicCorePlaceholderAdapter(spec: spec)
+
         if let binaryURL, FileManager.default.fileExists(atPath: binaryURL.path) {
             // RTLD_LOCAL isolates internal MoltenVK / SDL2 / FFmpeg symbols per dynamic framework.
             guard let handle = dlopen(binaryURL.path, RTLD_NOW | RTLD_LOCAL) else {
                 let err = dlerror().map { String(cString: $0) } ?? "Error desconocido de dlopen"
                 throw EmulatorCoreError.dynamicFrameworkLoadFailed(framework: spec.frameworkName, reason: err)
             }
-            // Verify Phase 3–4 canonical entry point symbol (`kp_create_emulator_core` receiving CSStreamVTable)
-            if dlsym(handle, "kp_create_emulator_core") == nil {
-                // Phase 1/2 stub fallback if dynamic framework doesn't export ABI vtable yet
-            }
             activeDlopenHandle = handle
+
+            if spec.frameworkName == "KernelCoreLibretro.framework" {
+                guard let sym = dlsym(handle, "kp_create_emulator_core") else {
+                    dlclose(handle)
+                    activeDlopenHandle = nil
+                    throw EmulatorCoreError.entrySymbolNotFound(
+                        framework: spec.frameworkName,
+                        symbol: "kp_create_emulator_core"
+                    )
+                }
+                let entryFn = unsafeBitCast(sym, to: KPCreateEmulatorCoreFn.self)
+                adapter = LibretroCoreAdapter(
+                    spec: spec,
+                    entryPoint: entryFn,
+                    initialNearestFilter: AppSettingsStore.shared.videoFilterNearest
+                )
+            }
+
             if !spec.canUnloadCleanly {
                 nonUnloadableResidentFrameworks.insert(spec.frameworkName)
             }
+        } else if spec.frameworkName == "KernelCoreLibretro.framework" {
+            throw EmulatorCoreError.dynamicFrameworkLoadFailed(
+                framework: spec.frameworkName,
+                reason: "Framework KernelCoreLibretro no encontrado en Frameworks."
+            )
         } else if !spec.canUnloadCleanly {
             // Track non-unloadable simulation state in Phase 1–2 as well so UI advisories are testable.
             nonUnloadableResidentFrameworks.insert(spec.frameworkName)
         }
 
-        let adapter = DynamicCorePlaceholderAdapter(spec: spec)
         activeCore = adapter
         activeConsole = consoleID
         activeFrameworkName = spec.frameworkName

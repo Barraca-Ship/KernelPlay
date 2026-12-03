@@ -1,0 +1,2 @@
+*.sh text eol=lf
+*.metal text eol=lf

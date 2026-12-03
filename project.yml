@@ -50,6 +50,11 @@ targets:
       - path: Modules/CloudStreamVFS/src
       - path: Modules/CloudStreamVFS/swift
       - path: Resources
+    dependencies:
+      - target: KernelCoreLibretro
+        embed: true
+        link: false
+        codeSign: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kernelplay.app
@@ -61,6 +66,9 @@ targets:
         SUPPORTS_MACCATALYST: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
         OTHER_LDFLAGS:
           - "-ObjC"
     entitlements:
@@ -68,6 +76,32 @@ targets:
       properties:
         com.apple.developer.kernel.increased-memory-limit: true
         com.apple.developer.kernel.extended-virtual-addressing: true
+
+  KernelCoreLibretro:
+    type: framework
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Modules/Cores/KernelCoreLibretro/src
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kernelplay.core.libretro
+        PRODUCT_NAME: KernelCoreLibretro
+        INFOPLIST_FILE: Modules/Cores/KernelCoreLibretro/Info.plist
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        SUPPORTS_MACCATALYST: NO
+        DYLIB_INSTALL_NAME_BASE: "@rpath"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@loader_path/Frameworks"
+        CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+        CLANG_CXX_LIBRARY: "libc++"
+        HEADER_SEARCH_PATHS:
+          - $(PROJECT_DIR)/Modules/Cores/KernelCoreLibretro/include
+          - $(PROJECT_DIR)/Modules/CloudStreamVFS/include
+          - $(PROJECT_DIR)/Modules/CoreAdapters/include
 
   CloudStreamVFSTests:
     type: bundle.unit-test

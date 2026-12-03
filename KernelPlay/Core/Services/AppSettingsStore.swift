@@ -30,6 +30,9 @@ public final class AppSettingsStore {
     public var touchControlsAutoHide: Bool {
         didSet { persist() }
     }
+    public var videoFilterNearest: Bool {
+        didSet { persist() }
+    }
 
     private struct StoredPrefs: Codable {
         var circularCacheLimit: VFSCacheLimitOption
@@ -40,6 +43,7 @@ public final class AppSettingsStore {
         var iCloudSaveSyncEnabled: Bool
         var webDAVSaveSyncURL: String
         var touchControlsAutoHide: Bool
+        var videoFilterNearest: Bool?
     }
 
     private let prefsURL: URL
@@ -58,6 +62,7 @@ public final class AppSettingsStore {
             self.iCloudSaveSyncEnabled = decoded.iCloudSaveSyncEnabled
             self.webDAVSaveSyncURL = decoded.webDAVSaveSyncURL
             self.touchControlsAutoHide = decoded.touchControlsAutoHide
+            self.videoFilterNearest = decoded.videoFilterNearest ?? true
         } else {
             self.circularCacheLimit = .threeGB
             self.defaultBlockSize = .fourMB
@@ -67,6 +72,7 @@ public final class AppSettingsStore {
             self.iCloudSaveSyncEnabled = false
             self.webDAVSaveSyncURL = ""
             self.touchControlsAutoHide = true
+            self.videoFilterNearest = true
         }
     }
 
@@ -110,7 +116,8 @@ public final class AppSettingsStore {
             persistShaderCache: persistShaderCache,
             iCloudSaveSyncEnabled: iCloudSaveSyncEnabled,
             webDAVSaveSyncURL: webDAVSaveSyncURL,
-            touchControlsAutoHide: touchControlsAutoHide
+            touchControlsAutoHide: touchControlsAutoHide,
+            videoFilterNearest: videoFilterNearest
         )
         if let data = try? JSONEncoder().encode(payload) {
             try? data.write(to: prefsURL, options: .atomic)
