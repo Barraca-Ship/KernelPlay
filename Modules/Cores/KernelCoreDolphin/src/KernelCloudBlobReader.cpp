@@ -1,5 +1,5 @@
 #include "KernelCloudBlobReader.hpp"
-#include "KernelDolphinHooks.h"
+#include "Common/KernelDolphinHooks.h"
 
 namespace DiscIO
 {

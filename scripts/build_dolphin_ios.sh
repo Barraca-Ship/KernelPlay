@@ -79,6 +79,7 @@ git -C "$SRC" submodule update --init --depth 1 --jobs 8 -- "${SUBMODULES[@]}"
 
 echo "=== Copying KernelCoreDolphin adapter & CloudBlobReader sources ==="
 cp "$ROOT_DIR/Modules/CloudStreamVFS/include/cloud_stream_vfs.h" "$SRC/Source/Core/Common/cloud_stream_vfs.h"
+cp "$ROOT_DIR/Modules/CloudStreamVFS/include/cloud_stream_vfs.h" "$SRC/Source/iOS/Library/cloud_stream_vfs.h"
 cp "$ROOT_DIR/Modules/CoreAdapters/Cpp/CloudStreamReader.hpp" "$SRC/Source/Core/Common/CloudStreamReader.hpp"
 cp "$ROOT_DIR/Modules/Cores/KernelCoreDolphin/include/KernelDolphinHooks.h" "$SRC/Source/Core/Common/KernelDolphinHooks.h"
 cp "$ROOT_DIR/Modules/Cores/KernelCoreDolphin/src/KernelDolphinHooks.cpp" "$SRC/Source/Core/Common/KernelDolphinHooks.cpp"
