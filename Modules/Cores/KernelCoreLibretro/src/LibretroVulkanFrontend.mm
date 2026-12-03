@@ -125,6 +125,8 @@ struct LibretroVulkanFrontend::Impl {
     VkImageLayout image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageSubresourceRange image_range{};
     uint32_t src_queue_family = VK_QUEUE_FAMILY_IGNORED;
+    std::vector<VkSemaphore> wait_semaphores;
+    VkSemaphore signal_semaphore = VK_NULL_HANDLE;
 
     // Readback resources.
     VkCommandPool cmd_pool = VK_NULL_HANDLE;
@@ -163,12 +165,19 @@ struct LibretroVulkanFrontend::Impl {
 
 static void kp_vk_set_image(void* handle, const retro_vulkan_image* image, uint32_t num_semaphores,
                             const VkSemaphore* semaphores, uint32_t src_queue_family) {
-    (void)num_semaphores;
-    (void)semaphores; // Readback is fenced on the same queue; semaphores are not needed.
     auto* impl = static_cast<LibretroVulkanFrontend::Impl*>(handle);
+    impl->wait_semaphores.clear();
     if (!image) {
         impl->has_image = false;
         return;
+    }
+    if (num_semaphores > 0 && semaphores != nullptr) {
+        impl->wait_semaphores.reserve(num_semaphores);
+        for (uint32_t i = 0; i < num_semaphores; ++i) {
+            if (semaphores[i] != VK_NULL_HANDLE) {
+                impl->wait_semaphores.push_back(semaphores[i]);
+            }
+        }
     }
     impl->image = image->create_info.image;
     impl->image_format = image->create_info.format;
@@ -202,7 +211,9 @@ static void kp_vk_unlock_queue(void* handle) {
     static_cast<LibretroVulkanFrontend::Impl*>(handle)->queue_mutex.unlock();
 }
 
-static void kp_vk_set_signal_semaphore(void*, VkSemaphore) {}
+static void kp_vk_set_signal_semaphore(void* handle, VkSemaphore semaphore) {
+    static_cast<LibretroVulkanFrontend::Impl*>(handle)->signal_semaphore = semaphore;
+}
 
 // ---------------------------------------------------------------------------------------
 // Impl
@@ -662,21 +673,37 @@ bool LibretroVulkanFrontend::readback(unsigned width, unsigned height, const voi
                            &host_read, 0, nullptr);
     s.vkEndCommandBuffer(s.cmd);
 
+    std::vector<VkPipelineStageFlags> wait_stages(
+        s.wait_semaphores.size(),
+        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
     VkSubmitInfo submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.waitSemaphoreCount = static_cast<uint32_t>(s.wait_semaphores.size());
+    submit.pWaitSemaphores = s.wait_semaphores.empty() ? nullptr : s.wait_semaphores.data();
+    submit.pWaitDstStageMask = wait_stages.empty() ? nullptr : wait_stages.data();
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &s.cmd;
+    if (s.signal_semaphore != VK_NULL_HANDLE) {
+        submit.signalSemaphoreCount = 1u;
+        submit.pSignalSemaphores = &s.signal_semaphore;
+    }
     VkResult res;
     {
         std::lock_guard<std::mutex> guard(s.queue_mutex);
         res = s.vkQueueSubmit(s.context.queue, 1, &submit, s.fence);
     }
+    s.wait_semaphores.clear();
+    s.signal_semaphore = VK_NULL_HANDLE;
     if (res != VK_SUCCESS) {
         s.error = "readback vkQueueSubmit failed (" + std::to_string(res) + ")";
         return false;
     }
-    s.vkWaitForFences(s.context.device, 1, &s.fence, VK_TRUE, UINT64_MAX);
+    const VkResult wait_res = s.vkWaitForFences(s.context.device, 1, &s.fence, VK_TRUE, UINT64_MAX);
     s.vkResetFences(s.context.device, 1, &s.fence);
+    if (wait_res != VK_SUCCESS) {
+        s.error = "readback vkWaitForFences failed (" + std::to_string(wait_res) + ")";
+        return false;
+    }
 
     if (!s.memory_coherent) {
         VkMappedMemoryRange mr{};
@@ -749,6 +776,8 @@ void LibretroVulkanFrontend::shutdown() {
     std::memset(&s.context, 0, sizeof(s.context));
     std::memset(&s.iface, 0, sizeof(s.iface));
     s.has_image = false;
+    s.wait_semaphores.clear();
+    s.signal_semaphore = VK_NULL_HANDLE;
     s.ready = false;
     s.sync_index = 0;
     s.negotiation = nullptr;
