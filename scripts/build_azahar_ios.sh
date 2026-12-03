@@ -126,7 +126,7 @@ fi
 echo "Built: $DYLIB"
 
 for sym in _retro_load_game _retro_run _retro_set_environment; do
-    if ! nm -gU "$DYLIB" | grep -q " ${sym}\$"; then
+    if ! nm -gU "$DYLIB" | grep " ${sym}\$" >/dev/null; then
         echo "ERROR: ${sym} not exported" >&2
         exit 1
     fi

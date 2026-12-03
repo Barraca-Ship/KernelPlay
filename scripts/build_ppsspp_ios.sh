@@ -110,11 +110,11 @@ if [ -z "$DYLIB" ]; then
 fi
 echo "Built: $DYLIB"
 
-if ! nm -gU "$DYLIB" | grep -q "_kp_ppsspp_set_stream_vtable"; then
+if ! nm -gU "$DYLIB" | grep "_kp_ppsspp_set_stream_vtable" >/dev/null; then
     echo "ERROR: _kp_ppsspp_set_stream_vtable not exported" >&2
     exit 1
 fi
-if ! nm -gU "$DYLIB" | grep -q "_retro_load_game"; then
+if ! nm -gU "$DYLIB" | grep "_retro_load_game" >/dev/null; then
     echo "ERROR: _retro_load_game not exported" >&2
     exit 1
 fi

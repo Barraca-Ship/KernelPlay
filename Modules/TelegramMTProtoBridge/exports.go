@@ -87,7 +87,7 @@ func kp_tg_go_get_channels_json() *C.char {
 
 //export kp_tg_go_scan_channel_json
 func kp_tg_go_scan_channel_json(channelID C.int64_t, maxMessages C.int32_t) *C.char {
-	return C.CString(globalManager.scanChannelJSON(int64(channelID), int32(maxMessages)))
+	return C.CString(globalManager.scanChannelJSON(int64(channelID), int(maxMessages)))
 }
 
 //export kp_tg_go_register_virtual_file

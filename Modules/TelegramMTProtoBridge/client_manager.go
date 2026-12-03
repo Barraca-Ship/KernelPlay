@@ -503,8 +503,6 @@ func (m *telegramManager) pollQRAuthJSON() string {
 		return encodeJSON(authStepResponse{Status: "authorized", Username: extractUsernameFromAuth(res.Authorization)})
 	}
 	if res.MigrateTo != nil {
-		_, err := client.Auth().IfNecessary(ctx, auth.Flow{}) // fallback hint
-		_ = err
 		return encodeJSON(authStepResponse{Status: "error", Error: fmt.Sprintf("Requiere migrar al DC %d; usa inicio por teléfono", res.MigrateTo.DCID)})
 	}
 	return encodeJSON(authStepResponse{

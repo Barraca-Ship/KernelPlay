@@ -294,7 +294,7 @@ if [ -z "$DYLIB" ]; then
 fi
 echo "Built: $DYLIB"
 
-if ! nm -gU "$DYLIB" | grep -q " _kp_create_emulator_core\$"; then
+if ! nm -gU "$DYLIB" | grep " _kp_create_emulator_core\$" >/dev/null; then
     echo "ERROR: _kp_create_emulator_core not exported in $DYLIB" >&2
     exit 1
 fi
