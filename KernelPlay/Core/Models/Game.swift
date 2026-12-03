@@ -16,6 +16,8 @@ public struct Game: Identifiable, Codable, Hashable, Sendable {
     public let genres: [String]
     public let developer: String?
     public let estimatedPlaytimeHours: Int?
+    /// Gameplay screenshots resolved by `ArtworkMetadataResolver` (Steam, libretro, Wikipedia).
+    public let screenshotUrls: [URL]
 
     public init(
         id: String,
@@ -32,7 +34,8 @@ public struct Game: Identifiable, Codable, Hashable, Sendable {
         requiresJIT: Bool,
         genres: [String] = [],
         developer: String? = nil,
-        estimatedPlaytimeHours: Int? = nil
+        estimatedPlaytimeHours: Int? = nil,
+        screenshotUrls: [URL] = []
     ) {
         self.id = id
         self.title = title
@@ -49,13 +52,14 @@ public struct Game: Identifiable, Codable, Hashable, Sendable {
         self.genres = genres
         self.developer = developer
         self.estimatedPlaytimeHours = estimatedPlaytimeHours
+        self.screenshotUrls = screenshotUrls
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, console, releaseDate, synopsis
         case coverUrl, backdropUrl, trailerUrl, romUrl
         case format, fileSizeBytes, requiresJIT
-        case genres, developer, estimatedPlaytimeHours
+        case genres, developer, estimatedPlaytimeHours, screenshotUrls
     }
 
     public init(from decoder: Decoder) throws {
@@ -76,6 +80,7 @@ public struct Game: Identifiable, Codable, Hashable, Sendable {
         genres = try container.decodeIfPresent([String].self, forKey: .genres) ?? []
         developer = try container.decodeIfPresent(String.self, forKey: .developer)
         estimatedPlaytimeHours = try container.decodeIfPresent(Int.self, forKey: .estimatedPlaytimeHours)
+        screenshotUrls = try container.decodeIfPresent([URL].self, forKey: .screenshotUrls) ?? []
     }
 
     public var consoleSpec: ConsoleSpec {

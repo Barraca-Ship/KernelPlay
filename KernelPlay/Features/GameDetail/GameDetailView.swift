@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -20,6 +21,7 @@ public struct GameDetailView: View {
     @State private var showCollectionPicker = false
     @State private var showServerInfoSheet = false
     @State private var showTrailerSheet = false
+    @State private var selectedScreenshot: ScreenshotSelection? = nil
     @State private var showSavesSheet = false
     @State private var showCoreSettingsSheet = false
     @State private var showJITSheet = false
@@ -71,6 +73,7 @@ public struct GameDetailView: View {
                     synopsisAndMetadataBlock
                     primaryActionsRow
                     secondaryPillsRow
+                    screenshotsGallery
                 }
                 .padding(.bottom, 44)
             }
@@ -85,6 +88,9 @@ public struct GameDetailView: View {
             RemoteSourceInspectorSheet(game: game, readiness: readiness)
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
+        }
+        .fullScreenCover(item: $selectedScreenshot) { selection in
+            ScreenshotViewerSheet(urls: game.screenshotUrls, initialIndex: selection.index)
         }
         .sheet(isPresented: $showTrailerSheet) {
             TrailerPreviewSheet(game: game)
@@ -291,6 +297,36 @@ public struct GameDetailView: View {
         .padding(.top, 22)
     }
 
+    @ViewBuilder
+    private var screenshotsGallery: some View {
+        if !game.screenshotUrls.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Capturas")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, KernelTheme.horizontalPadding)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 12) {
+                        ForEach(Array(game.screenshotUrls.enumerated()), id: \.offset) { index, url in
+                            Button {
+                                selectedScreenshot = ScreenshotSelection(index: index)
+                            } label: {
+                                KernelArtworkImage(url: url, cornerRadius: 12, contentMode: .fill)
+                                    .frame(width: 260, height: 146)
+                                    .clipped()
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, KernelTheme.horizontalPadding)
+                }
+                .frame(height: 146)
+            }
+            .padding(.top, 28)
+        }
+    }
+
     private var metadataLineOne: String {
         var parts: [String] = [game.releaseDate]
         if let developer = game.developer {
@@ -492,48 +528,131 @@ private struct RemoteSourceInspectorSheet: View {
     }
 }
 
-private struct TrailerPreviewSheet: View {
+private struct ScreenshotSelection: Identifiable {
+    let index: Int
+    var id: Int { index }
+}
+
+private struct ScreenshotViewerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
+    let urls: [URL]
+    @State private var currentIndex: Int
+
+    init(urls: [URL], initialIndex: Int) {
+        self.urls = urls
+        _currentIndex = State(initialValue: min(max(initialIndex, 0), max(urls.count - 1, 0)))
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+
+            TabView(selection: $currentIndex) {
+                ForEach(Array(urls.enumerated()), id: \.offset) { index, url in
+                    KernelArtworkImage(url: url, cornerRadius: 0, contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .tag(index)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .always))
+            .ignoresSafeArea()
+
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .padding(.top, 12)
+            .padding(.trailing, 16)
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// Plays HLS/MP4 trailers (e.g. Steam `hls_h264`) inline with AVKit; for YouTube links or titles
+/// without a resolved trailer it offers to open a YouTube search instead (no scraping).
+private struct TrailerPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
     let game: Game
+    @State private var player: AVPlayer?
+
+    private static func isYouTube(_ url: URL) -> Bool {
+        let host = url.host?.lowercased() ?? ""
+        return host.contains("youtube.com") || host.contains("youtu.be")
+    }
+
+    private var playableTrailerURL: URL? {
+        guard let url = game.trailerUrl, !Self.isYouTube(url) else { return nil }
+        return url
+    }
+
+    private var youtubeURL: URL? {
+        if let url = game.trailerUrl, Self.isYouTube(url) {
+            return url
+        }
+        var components = URLComponents(string: "https://www.youtube.com/results")
+        components?.queryItems = [
+            URLQueryItem(name: "search_query", value: "\(game.title) \(game.console.spec.shortName) trailer")
+        ]
+        return components?.url
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 18) {
-                ZStack {
-                    KernelArtworkImage(
-                        url: game.effectiveBackdropURL,
-                        cornerRadius: 16,
-                        contentMode: .fill
-                    )
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-
-                    Circle()
-                        .fill(.ultraThinMaterial)
-                        .frame(width: 60, height: 60)
-                        .overlay {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 22))
-                                .foregroundStyle(.white)
+                Group {
+                    if let player {
+                        VideoPlayer(player: player)
+                    } else {
+                        ZStack {
+                            KernelArtworkImage(
+                                url: game.effectiveBackdropURL,
+                                cornerRadius: 16,
+                                contentMode: .fill
+                            )
+                            Circle()
+                                .fill(.ultraThinMaterial)
+                                .frame(width: 60, height: 60)
+                                .overlay {
+                                    Image(systemName: "play.slash.fill")
+                                        .font(.system(size: 22))
+                                        .foregroundStyle(.white)
+                                }
                         }
+                    }
                 }
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding(.horizontal, 20)
 
-                if let trailerUrl = game.trailerUrl {
-                    Text("Fuente de tráiler configurada:")
-                        .font(.system(size: 13))
-                        .foregroundStyle(KernelTheme.secondaryText)
-                    Text(trailerUrl.absoluteString)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 20)
-                } else {
-                    Text("Este título no incluye URL de tráiler en el manifiesto JSON.")
+                if playableTrailerURL == nil {
+                    Text("No hay tráiler reproducible para este título. Puedes buscarlo en YouTube.")
                         .font(.system(size: 14))
                         .foregroundStyle(KernelTheme.secondaryText)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
+                }
+
+                if let youtubeURL {
+                    Button {
+                        player?.pause()
+                        openURL(youtubeURL)
+                    } label: {
+                        Label("Buscar tráiler en YouTube", systemImage: "play.rectangle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(red: 0.86, green: 0.12, blue: 0.12))
+                    .padding(.horizontal, 20)
                 }
 
                 Spacer()
@@ -549,5 +668,15 @@ private struct TrailerPreviewSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onAppear {
+            guard player == nil, let url = playableTrailerURL else { return }
+            let newPlayer = AVPlayer(url: url)
+            player = newPlayer
+            newPlayer.play()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
     }
 }
