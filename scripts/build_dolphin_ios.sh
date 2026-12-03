@@ -261,7 +261,7 @@ patch(
 patch(
     "Source/iOS/Library/CMakeLists.txt",
     "target_link_libraries(dolphin\nPUBLIC\n  common\n  core\n  uicommon\n)",
-    "target_link_libraries(dolphin\nPUBLIC\n  common\n  core\n  uicommon\n  discio\n  audiocommon\n  inputcommon\n  videocommon\n  videovulkan\n  ${QUARTZCORE_LIBRARY}\n  ${UIKIT_LIBRARY}\n)",
+    "target_link_libraries(dolphin\nPUBLIC\n  common\n  core\n  uicommon\n  discio\n  audiocommon\n  inputcommon\n  videocommon\n  videovulkan\n  ${QUARTZCORE_LIBRARY}\n  ${UIKIT_LIBRARY}\n  \"-framework Foundation\"\n  \"-framework CoreFoundation\"\n  \"-framework CoreGraphics\"\n  \"-framework Metal\"\n  \"-framework IOSurface\"\n  \"-framework GameController\"\n  \"-framework CoreHaptics\"\n  \"-framework AudioToolbox\"\n  \"-framework AVFoundation\"\n  \"-framework Security\"\n  iconv\n)",
 )
 
 print("patched Dolphin iOS sources cleanly")
