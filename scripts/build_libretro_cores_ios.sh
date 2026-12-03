@@ -131,6 +131,7 @@ clone_pinned() {
 # ---------------------------------------------------------------------------
 # 1. CoreMGBA.framework
 # ---------------------------------------------------------------------------
+build_mgba() {
 if is_core_cached "CoreMGBA" "$MGBA_SHA"; then
     echo "Cache hit: CoreMGBA.framework ($MGBA_SHA)"
     verify_framework_binary "CoreMGBA"
@@ -160,7 +161,7 @@ else
         -DBUILD_TEST=OFF \
         -DBUILD_SUITE=OFF \
         -DM_CORE_GBA=ON \
-        -DM_CORE_GB=OFF \
+        -DM_CORE_GB=ON \
         -DUSE_ZLIB=ON \
         -DUSE_PNG=OFF \
         -DUSE_MINIZIP=OFF \
@@ -179,10 +180,12 @@ else
     MGBA_DYLIB="$(find "$MGBA_BUILD" -maxdepth 3 -name 'mgba_libretro*.dylib' | head -n 1)"
     package_framework "CoreMGBA" "com.kernelplay.core.mgba" "$MGBA_DYLIB" "$MGBA_SHA"
 fi
+}
 
 # ---------------------------------------------------------------------------
 # 2. CorePCSXReARMed.framework (No JIT: DYNAREC=0 + NEON)
 # ---------------------------------------------------------------------------
+build_pcsx() {
 if is_core_cached "CorePCSXReARMed" "$PCSX_SHA"; then
     echo "Cache hit: CorePCSXReARMed.framework ($PCSX_SHA)"
     verify_framework_binary "CorePCSXReARMed"
@@ -207,10 +210,12 @@ else
     fi
     package_framework "CorePCSXReARMed" "com.kernelplay.core.pcsxrearmed" "$PCSX_DYLIB" "$PCSX_SHA"
 fi
+}
 
 # ---------------------------------------------------------------------------
 # 3. CoreSnes9x.framework (SNES .sfc / .smc)
 # ---------------------------------------------------------------------------
+build_snes9x() {
 if is_core_cached "CoreSnes9x" "$SNES9X_SHA"; then
     echo "Cache hit: CoreSnes9x.framework ($SNES9X_SHA)"
     verify_framework_binary "CoreSnes9x"
@@ -231,10 +236,12 @@ else
     fi
     package_framework "CoreSnes9x" "com.kernelplay.core.snes9x" "$SNES_DYLIB" "$SNES9X_SHA"
 fi
+}
 
 # ---------------------------------------------------------------------------
 # 4. CoreMelonDS.framework (NDS .nds — Interpreter No JIT, Software Renderer)
 # ---------------------------------------------------------------------------
+build_melonds() {
 if is_core_cached "CoreMelonDS" "$MELONDS_SHA"; then
     echo "Cache hit: CoreMelonDS.framework ($MELONDS_SHA)"
     verify_framework_binary "CoreMelonDS"
@@ -255,6 +262,27 @@ else
         MDS_DYLIB="$(find "$MDS_SRC" -maxdepth 2 -name '*melonds*libretro*.dylib' | head -n 1)"
     fi
     package_framework "CoreMelonDS" "com.kernelplay.core.melonds" "$MDS_DYLIB" "$MELONDS_SHA"
+fi
+}
+
+# ---------------------------------------------------------------------------
+# Build every core even if one fails, so a single CI run surfaces all errors.
+# ---------------------------------------------------------------------------
+FAILED_CORES=()
+for builder in build_mgba build_pcsx build_snes9x build_melonds; do
+    set +e
+    ( set -euo pipefail; "$builder" )
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        echo "::error::${builder} failed with exit code ${rc}"
+        FAILED_CORES+=("$builder")
+    fi
+done
+
+if [ "${#FAILED_CORES[@]}" -ne 0 ]; then
+    echo "ERROR: core builds failed: ${FAILED_CORES[*]}" >&2
+    exit 1
 fi
 
 echo "All 4 libretro iOS arm64 frameworks ready under $OUT_DIR"
