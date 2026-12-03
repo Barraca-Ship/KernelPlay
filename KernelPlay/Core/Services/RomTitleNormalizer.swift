@@ -7,7 +7,7 @@ public enum RomTitleNormalizer {
         "gba", "chd", "iso", "pbp", "bin", "img", "cue",
         "nds", "sfc", "smc", "swc", "fig",
         "n64", "z64", "v64", "md", "gen", "cso",
-        "3ds", "cci", "cia", "rvz", "wbfs", "gcz",
+        "3ds", "cci", "zcci", "cia", "rvz", "wbfs", "gcz",
         "xci", "nsp", "nsz", "zip", "rar", "7z"
     ]
 

@@ -469,7 +469,7 @@ public actor TeldriveCatalogProvider {
         case "chd", "iso", "pbp", "bin", "img": return .ps1
         case "cso": return .psp
         case "rvz", "wbfs", "gcz": return .wii
-        case "3ds", "cci": return .threeDS
+        case "3ds", "cci", "zcci", "cia": return .threeDS
         case "xci", "nsp": return .switch
         case "z64", "n64", "v64": return .n64
         case "md", "gen": return .megadrive

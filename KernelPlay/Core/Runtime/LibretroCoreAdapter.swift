@@ -119,6 +119,15 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         try? FileManager.default.createDirectory(at: systemDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: fallbackSystemDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: shaderDir, withIntermediateDirectories: true)
+        if launchContext.game.console == .psp {
+            Self.installPPSSPPAssetsIfNeeded(into: systemDir)
+        }
+        if launchContext.game.console == .threeDS {
+            Self.syncAzaharSysdata(
+                from: [systemDir, fallbackSystemDir.appendingPathComponent("3ds", isDirectory: true)],
+                savesDir: savesDir
+            )
+        }
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
         let entryFn = self.entryFnBox.fn
@@ -418,8 +427,75 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             return "CoreSnes9x.framework"
         case .nds:
             return "CoreMelonDS.framework"
+        case .psp:
+            return "KernelCorePPSSPP.framework"
+        case .threeDS:
+            return "KernelCoreAzahar.framework"
         default:
             return "CoreMGBA.framework"
+        }
+    }
+
+    /// PPSSPP's libretro core resolves its base dir as `<system>/PPSSPP` (compat.ini, flash0
+    /// fonts, ppge atlas, lang, shaders). The GPL/CC assets ship inside
+    /// KernelCorePPSSPP.framework/PPSSPP and are copied once per asset version. The marker is a
+    /// regular top-level file so the host keeps `systemDir` instead of the shared fallback.
+    private static let ppssppAssetsVersion = "1.20.4"
+
+    private static func installPPSSPPAssetsIfNeeded(into systemDir: URL) {
+        let fm = FileManager.default
+        let marker = systemDir.appendingPathComponent("ppsspp_assets.version", isDirectory: false)
+        let target = systemDir.appendingPathComponent("PPSSPP", isDirectory: true)
+        if let current = try? String(contentsOf: marker, encoding: .utf8),
+           current == ppssppAssetsVersion,
+           fm.fileExists(atPath: target.appendingPathComponent("compat.ini").path) {
+            return
+        }
+        guard let source = Bundle.main.privateFrameworksURL?
+            .appendingPathComponent("KernelCorePPSSPP.framework", isDirectory: true)
+            .appendingPathComponent("PPSSPP", isDirectory: true),
+              fm.fileExists(atPath: source.path) else {
+            return
+        }
+        // Only the bundled asset tree is replaced; user data (memstick/saves) lives in Saves/psp.
+        try? fm.removeItem(at: target)
+        do {
+            try fm.copyItem(at: source, to: target)
+            try ppssppAssetsVersion.write(to: marker, atomically: true, encoding: .utf8)
+        } catch {
+            try? fm.removeItem(at: marker)
+        }
+    }
+
+    /// Azahar's user dir is `<saves>/Azahar/` (citra_use_libretro_save_path = LibRetro Default) and
+    /// it reads keys from `sysdata/` (aes_keys.txt, seeddb.bin, ...). The user imports them into
+    /// Documents/SystemFiles/3ds (or Documents/System/3ds); top-level regular files are copied
+    /// into sysdata when missing or changed. Nothing proprietary ships with the app.
+    static func syncAzaharSysdata(from sourceDirs: [URL], savesDir: URL) {
+        let fm = FileManager.default
+        let sysdata = savesDir
+            .appendingPathComponent("Azahar", isDirectory: true)
+            .appendingPathComponent("sysdata", isDirectory: true)
+        try? fm.createDirectory(at: sysdata, withIntermediateDirectories: true)
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        for dir in sourceDirs {
+            guard let items = try? fm.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]
+            ) else { continue }
+            for src in items {
+                guard let values = try? src.resourceValues(forKeys: Set(keys)),
+                      values.isRegularFile == true else { continue }
+                let dst = sysdata.appendingPathComponent(src.lastPathComponent, isDirectory: false)
+                if let dstValues = try? dst.resourceValues(forKeys: Set(keys)),
+                   dstValues.fileSize == values.fileSize,
+                   let srcDate = values.contentModificationDate,
+                   let dstDate = dstValues.contentModificationDate,
+                   dstDate >= srcDate {
+                    continue
+                }
+                try? fm.removeItem(at: dst)
+                try? fm.copyItem(at: src, to: dst)
+            }
         }
     }
 

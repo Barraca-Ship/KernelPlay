@@ -27,6 +27,9 @@ public struct GameSessionView: View {
     @State private var hasPhysicalController: Bool = !GCController.controllers().isEmpty
     @State private var forceShowTouchControls: Bool = false
     @State private var ndsHorizontalLayout: Bool = false
+    @State private var threeDSLayout: ThreeDSScreenLayout = .stacked
+    @State private var threeDSSwapScreens: Bool = false
+    @State private var isRestartingCore: Bool = false
     @State private var saveFeedback: String? = nil
     @State private var launchError: String? = nil
 
@@ -172,6 +175,20 @@ public struct GameSessionView: View {
 
                     Spacer()
 
+                    if game.console == .threeDS {
+                        Button {
+                            Task { await applyThreeDSLayout(threeDSLayout.next) }
+                        } label: {
+                            Image(systemName: threeDSLayout.symbolName)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 36, height: 36)
+                                .kernelGlassSurface(cornerRadius: 18, fillOpacity: 0.35, borderOpacity: 0.14)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 10)
+                    }
+
                     if game.console == .nds {
                         Button {
                             Task { await toggleNDSScreenLayout() }
@@ -209,7 +226,7 @@ public struct GameSessionView: View {
         if let libretroAdapter = coreLifecycleManager.activeCore as? LibretroCoreAdapter {
             MetalVideoSurfaceView(
                 renderer: libretroAdapter.renderer,
-                pointerInputEnabled: game.console == .nds,
+                pointerInputEnabled: game.console == .nds || game.console == .threeDS,
                 onPointerEvent: { event in
                     libretroAdapter.sendInput(event)
                 }
@@ -331,6 +348,52 @@ public struct GameSessionView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(Capsule().fill(Color.white.opacity(0.12)))
+                    }
+                }
+
+                if game.console == .threeDS {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Disposición pantallas 3DS")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(KernelTheme.secondaryText)
+                        Picker("Disposición", selection: Binding(
+                            get: { threeDSLayout },
+                            set: { newValue in Task { await applyThreeDSLayout(newValue) } }
+                        )) {
+                            ForEach(ThreeDSScreenLayout.allCases) { layout in
+                                Text(layout.title).tag(layout)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Toggle(isOn: Binding(
+                            get: { threeDSSwapScreens },
+                            set: { newValue in Task { await applyThreeDSSwap(newValue) } }
+                        )) {
+                            Text("Pantalla inferior como principal")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white)
+                        }
+                        .tint(.white)
+                    }
+                }
+
+                if game.console == .psp {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Resolución interna PSP")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(KernelTheme.secondaryText)
+                        Picker("Resolución", selection: pspScaleBinding) {
+                            Text("1x · 480×272").tag(1)
+                            Text("2x · 960×544").tag(2)
+                            Text("3x · 1440×816").tag(3)
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(isRestartingCore)
+                        Text(isRestartingCore
+                             ? "Reiniciando núcleo con la nueva resolución…"
+                             : "Se aplica reiniciando el núcleo; el progreso se conserva con un estado temporal.")
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(KernelTheme.secondaryText)
                     }
                 }
 
@@ -509,6 +572,61 @@ public struct GameSessionView: View {
         }
     }
 
+    private var pspScaleBinding: Binding<Int> {
+        Binding(
+            get: { min(max(Int(settings.resolutionScale.rounded()), 1), 3) },
+            set: { newValue in
+                let current = min(max(Int(settings.resolutionScale.rounded()), 1), 3)
+                guard newValue != current, !isRestartingCore else { return }
+                settings.resolutionScale = Double(newValue)
+                Task { await restartCoreForResolutionChange() }
+            }
+        )
+    }
+
+    /// PPSSPP sizes its Vulkan render targets at context creation, so a new internal resolution
+    /// needs a fresh core instance. Progress is carried over with a temporary save state.
+    private func restartCoreForResolutionChange() async {
+        isRestartingCore = true
+        defer { isRestartingCore = false }
+
+        let carryState = StorageLayout.savesDirectory(console: game.console, gameID: game.id)
+            .appendingPathComponent("resolution_restart.state", isDirectory: false)
+        var hasCarryState = false
+        if let core = coreLifecycleManager.activeCore {
+            hasCarryState = (try? await core.saveState(to: carryState)) != nil
+        }
+
+        await shutdownAndPurgeSession()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            isHeaderReady = false
+            showPauseOverlay = false
+        }
+        launchError = nil
+        await startStreamingSession()
+
+        if hasCarryState, launchError == nil, let core = coreLifecycleManager.activeCore {
+            try? await core.loadState(from: carryState)
+        }
+        try? FileManager.default.removeItem(at: carryState)
+    }
+
+    private func applyThreeDSLayout(_ layout: ThreeDSScreenLayout) async {
+        threeDSLayout = layout
+        await coreLifecycleManager.activeCore?.setCoreOption(
+            key: "citra_layout_option",
+            value: layout.coreValue
+        )
+    }
+
+    private func applyThreeDSSwap(_ swapped: Bool) async {
+        threeDSSwapScreens = swapped
+        await coreLifecycleManager.activeCore?.setCoreOption(
+            key: "citra_swap_screen",
+            value: swapped ? "Bottom" : "Top"
+        )
+    }
+
     private func toggleNDSScreenLayout() async {
         ndsHorizontalLayout.toggle()
         let layoutValue = ndsHorizontalLayout ? "Left/Right" : "Top/Bottom"
@@ -533,5 +651,49 @@ public struct GameSessionView: View {
         }
         activeVFS = nil
         memoryDietManager.disengageGameDietMode()
+    }
+}
+
+/// Azahar dual-screen layouts (`citra_layout_option`), applied live: the core re-reads its
+/// options on RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE and rebuilds the framebuffer layout.
+enum ThreeDSScreenLayout: String, CaseIterable, Identifiable {
+    case stacked
+    case sideBySide
+    case largeSmall
+    case single
+
+    var id: String { rawValue }
+
+    var coreValue: String {
+        switch self {
+        case .stacked: return "default"
+        case .sideBySide: return "side_by_side"
+        case .largeSmall: return "large_screen"
+        case .single: return "single_screen"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .stacked: return "Vertical"
+        case .sideBySide: return "Lado a lado"
+        case .largeSmall: return "Grande+peq."
+        case .single: return "Una"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .stacked: return "rectangle.split.1x2"
+        case .sideBySide: return "rectangle.split.2x1"
+        case .largeSmall: return "rectangle.inset.topright.filled"
+        case .single: return "rectangle"
+        }
+    }
+
+    var next: ThreeDSScreenLayout {
+        let all = Self.allCases
+        let index = all.firstIndex(of: self) ?? 0
+        return all[(index + 1) % all.count]
     }
 }

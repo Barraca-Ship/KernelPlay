@@ -45,6 +45,11 @@ public final class MultiTouchGamepadView: UIView {
     private var dpadBaseLayer = CAShapeLayer()
     private var dpadDirLayers: [ControllerButton: CAShapeLayer] = [:]
 
+    // Analog stick (PSP). `stickRect == .zero` means no stick in this layout.
+    private var stickRect: CGRect = .zero
+    private var stickKnobLayer: CAShapeLayer?
+    private var stickTouch: ObjectIdentifier?
+
     private var buttons: [ButtonControl] = []
     private var touchAssignments: [ObjectIdentifier: Set<ControllerButton>] = [:]
     private var currentlyPressed: Set<ControllerButton> = []
@@ -85,6 +90,12 @@ public final class MultiTouchGamepadView: UIView {
         layer.sublayers?.forEach { $0.removeFromSuperlayer() }
         buttons.removeAll()
         dpadDirLayers.removeAll()
+        stickRect = .zero
+        stickKnobLayer = nil
+        if stickTouch != nil {
+            stickTouch = nil
+            onInput(.leftStickChanged(x: 0, y: 0))
+        }
 
         guard bounds.width > 40, bounds.height > 40 else { return }
 
@@ -97,7 +108,11 @@ public final class MultiTouchGamepadView: UIView {
 
         // Left D-Pad circle geometry
         let dpadSize: CGFloat = isLandscape ? 128 : 134
-        let dpadOrigin = CGPoint(x: leftPad, y: bounds.height - bottomPad - dpadSize)
+        let hasStick = console == .psp || console == .threeDS
+        let stickSize: CGFloat = isLandscape ? 96 : 104
+        // PSP / 3DS: D-Pad and analog nub (Circle Pad) share the left half, like the handhelds.
+        let dpadLift: CGFloat = hasStick ? stickSize * 0.62 : 0
+        let dpadOrigin = CGPoint(x: leftPad, y: bounds.height - bottomPad - dpadSize - dpadLift)
         dpadRect = CGRect(origin: dpadOrigin, size: CGSize(width: dpadSize, height: dpadSize))
 
         dpadBaseLayer = CAShapeLayer()
@@ -114,7 +129,23 @@ public final class MultiTouchGamepadView: UIView {
         let rightCenterX = bounds.width - rightPad - (dpadSize * 0.5)
         let rightCenterY = dpadRect.midY
 
-        if console == .ps1 {
+        if hasStick {
+            let stickCenter = CGPoint(x: dpadRect.maxX + stickSize * 0.5 + 6,
+                                      y: bounds.height - bottomPad - stickSize * 0.5)
+            addAnalogStick(center: stickCenter, size: stickSize)
+        }
+
+        if console == .psp {
+            let offset: CGFloat = 40
+            addButton(.x, label: "△", center: CGPoint(x: rightCenterX, y: rightCenterY - offset), size: CGSize(width: faceSize, height: faceSize), circular: true)
+            addButton(.b, label: "✕", center: CGPoint(x: rightCenterX, y: rightCenterY + offset), size: CGSize(width: faceSize, height: faceSize), circular: true)
+            addButton(.y, label: "□", center: CGPoint(x: rightCenterX - offset, y: rightCenterY), size: CGSize(width: faceSize, height: faceSize), circular: true)
+            addButton(.a, label: "○", center: CGPoint(x: rightCenterX + offset, y: rightCenterY), size: CGSize(width: faceSize, height: faceSize), circular: true)
+
+            let shoulderY = max(topSafe + 24, dpadRect.minY - 52)
+            addButton(.l1, label: "L", center: CGPoint(x: leftPad + 42, y: shoulderY), size: CGSize(width: 78, height: 32), circular: false)
+            addButton(.r1, label: "R", center: CGPoint(x: bounds.width - rightPad - 42, y: shoulderY), size: CGSize(width: 78, height: 32), circular: false)
+        } else if console == .ps1 {
             let offset: CGFloat = 40
             addButton(.x, label: "△", center: CGPoint(x: rightCenterX, y: rightCenterY - offset), size: CGSize(width: faceSize, height: faceSize), circular: true)
             addButton(.b, label: "✕", center: CGPoint(x: rightCenterX, y: rightCenterY + offset), size: CGSize(width: faceSize, height: faceSize), circular: true)
@@ -126,6 +157,19 @@ public final class MultiTouchGamepadView: UIView {
             addButton(.l2, label: "L2", center: CGPoint(x: leftPad + 110, y: shoulderY), size: CGSize(width: 64, height: 32), circular: false)
             addButton(.r1, label: "R1", center: CGPoint(x: bounds.width - rightPad - 34, y: shoulderY), size: CGSize(width: 68, height: 32), circular: false)
             addButton(.r2, label: "R2", center: CGPoint(x: bounds.width - rightPad - 110, y: shoulderY), size: CGSize(width: 64, height: 32), circular: false)
+        } else if console == .threeDS {
+            let offset: CGFloat = 40
+            addButton(.x, label: "X", center: CGPoint(x: rightCenterX, y: rightCenterY - offset), size: CGSize(width: faceSize, height: faceSize), circular: true)
+            addButton(.b, label: "B", center: CGPoint(x: rightCenterX, y: rightCenterY + offset), size: CGSize(width: faceSize, height: faceSize), circular: true)
+            addButton(.y, label: "Y", center: CGPoint(x: rightCenterX - offset, y: rightCenterY), size: CGSize(width: faceSize, height: faceSize), circular: true)
+            addButton(.a, label: "A", center: CGPoint(x: rightCenterX + offset, y: rightCenterY), size: CGSize(width: faceSize, height: faceSize), circular: true)
+
+            // L/R on the outside, ZL/ZR (New 3DS, libretro L2/R2) next to them.
+            let shoulderY = max(topSafe + 24, dpadRect.minY - 52)
+            addButton(.l1, label: "L", center: CGPoint(x: leftPad + 34, y: shoulderY), size: CGSize(width: 68, height: 32), circular: false)
+            addButton(.l2, label: "ZL", center: CGPoint(x: leftPad + 110, y: shoulderY), size: CGSize(width: 64, height: 32), circular: false)
+            addButton(.r1, label: "R", center: CGPoint(x: bounds.width - rightPad - 34, y: shoulderY), size: CGSize(width: 68, height: 32), circular: false)
+            addButton(.r2, label: "ZR", center: CGPoint(x: bounds.width - rightPad - 110, y: shoulderY), size: CGSize(width: 64, height: 32), circular: false)
         } else if console == .snes || console == .nds {
             let offset: CGFloat = 40
             addButton(.x, label: "X", center: CGPoint(x: rightCenterX, y: rightCenterY - offset), size: CGSize(width: faceSize, height: faceSize), circular: true)
@@ -153,6 +197,65 @@ public final class MultiTouchGamepadView: UIView {
         addButton(.start, label: "START", center: CGPoint(x: centerX + 42, y: metaY), size: CGSize(width: 68, height: 26), circular: false)
 
         updateVisualHighlights()
+    }
+
+    private func addAnalogStick(center: CGPoint, size: CGFloat) {
+        stickRect = CGRect(x: center.x - size * 0.5, y: center.y - size * 0.5, width: size, height: size)
+
+        let base = CAShapeLayer()
+        base.path = UIBezierPath(ovalIn: stickRect).cgPath
+        base.fillColor = UIColor.white.withAlphaComponent(0.05).cgColor
+        base.strokeColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        base.lineWidth = 1.0
+        layer.addSublayer(base)
+
+        let knobSize = size * 0.46
+        let knob = CAShapeLayer()
+        knob.path = UIBezierPath(ovalIn: CGRect(x: -knobSize * 0.5, y: -knobSize * 0.5,
+                                                width: knobSize, height: knobSize)).cgPath
+        knob.position = center
+        knob.fillColor = UIColor.white.withAlphaComponent(0.16).cgColor
+        knob.strokeColor = UIColor.white.withAlphaComponent(0.32).cgColor
+        knob.lineWidth = 1.0
+        layer.addSublayer(knob)
+        stickKnobLayer = knob
+    }
+
+    /// Maps a touch to the stick: libretro convention, x right-positive, y down-positive.
+    private func updateStick(with point: CGPoint) {
+        let radius = stickRect.width * 0.5
+        guard radius > 0 else { return }
+        var dx = point.x - stickRect.midX
+        var dy = point.y - stickRect.midY
+        let dist = hypot(dx, dy)
+        if dist > radius {
+            dx *= radius / dist
+            dy *= radius / dist
+        }
+        moveKnob(to: CGPoint(x: stickRect.midX + dx, y: stickRect.midY + dy))
+        let deadzone: CGFloat = 0.08
+        var nx = Float(dx / radius)
+        var ny = Float(dy / radius)
+        if abs(nx) < Float(deadzone) { nx = 0 }
+        if abs(ny) < Float(deadzone) { ny = 0 }
+        onInput(.leftStickChanged(x: nx, y: ny))
+    }
+
+    private func releaseStick() {
+        stickTouch = nil
+        moveKnob(to: CGPoint(x: stickRect.midX, y: stickRect.midY))
+        onInput(.leftStickChanged(x: 0, y: 0))
+    }
+
+    private func moveKnob(to point: CGPoint) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        stickKnobLayer?.position = point
+        CATransaction.commit()
+    }
+
+    private func stickHitRect() -> CGRect {
+        stickRect == .zero ? .zero : stickRect.insetBy(dx: -18, dy: -18)
     }
 
     private func addDPadSectorIndicators(inside rect: CGRect) {
@@ -224,12 +327,17 @@ public final class MultiTouchGamepadView: UIView {
     // MARK: - Simultaneous Multi-Touch Handling
 
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        !hitButtons(at: point).isEmpty
+        stickHitRect().contains(point) || !hitButtons(at: point).isEmpty
     }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             let loc = touch.location(in: self)
+            if stickTouch == nil, stickHitRect().contains(loc) {
+                stickTouch = ObjectIdentifier(touch)
+                updateStick(with: loc)
+                continue
+            }
             touchAssignments[ObjectIdentifier(touch)] = hitButtons(at: loc)
         }
         reconcilePressedState()
@@ -238,6 +346,10 @@ public final class MultiTouchGamepadView: UIView {
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             let loc = touch.location(in: self)
+            if ObjectIdentifier(touch) == stickTouch {
+                updateStick(with: loc)
+                continue
+            }
             touchAssignments[ObjectIdentifier(touch)] = hitButtons(at: loc)
         }
         reconcilePressedState()
@@ -245,6 +357,10 @@ public final class MultiTouchGamepadView: UIView {
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
+            if ObjectIdentifier(touch) == stickTouch {
+                releaseStick()
+                continue
+            }
             touchAssignments.removeValue(forKey: ObjectIdentifier(touch))
         }
         reconcilePressedState()
@@ -252,6 +368,10 @@ public final class MultiTouchGamepadView: UIView {
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
+            if ObjectIdentifier(touch) == stickTouch {
+                releaseStick()
+                continue
+            }
             touchAssignments.removeValue(forKey: ObjectIdentifier(touch))
         }
         reconcilePressedState()

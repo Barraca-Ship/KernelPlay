@@ -83,8 +83,13 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: Modules/Cores/KernelCoreLibretro/src
+    dependencies:
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: Foundation.framework
     settings:
       base:
+        CLANG_ENABLE_OBJC_ARC: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.kernelplay.core.libretro
         PRODUCT_NAME: KernelCoreLibretro
         INFOPLIST_FILE: Modules/Cores/KernelCoreLibretro/Info.plist
@@ -102,6 +107,9 @@ targets:
           - $(PROJECT_DIR)/Modules/Cores/KernelCoreLibretro/include
           - $(PROJECT_DIR)/Modules/CloudStreamVFS/include
           - $(PROJECT_DIR)/Modules/CoreAdapters/include
+          # Khronos Vulkan headers shipped with the official MoltenVK release (fetched by CI,
+          # scripts/fetch_moltenvk.sh). MoltenVK itself is dlopen'ed at runtime.
+          - $(PROJECT_DIR)/build/MoltenVK/include
 
   CloudStreamVFSTests:
     type: bundle.unit-test

@@ -130,12 +130,12 @@ public struct ConsoleSpec: Identifiable, Hashable, Sendable {
             displayName: "Nintendo 3DS",
             shortName: "3DS",
             tier: .tier3,
-            targetCoreName: "Azahar / Citra iOS",
-            frameworkName: "KernelCoreAzahar.framework",
-            ioHookDescription: "Wrapper FileSys / IOFile",
+            targetCoreName: "Azahar 2127.1 (Vulkan / Dynarmic con JIT)",
+            frameworkName: "KernelCoreLibretro.framework",
+            ioHookDescription: "IOFile → libretro VFS v3 sobre caché circular",
             jitRequirement: .recommended,
             minimumRAMGB: 4,
-            supportedFormats: ["3ds", "cci"],
+            supportedFormats: ["zcci", "cci", "3ds"],
             defaultBlockSizeBytes: VFSBlockSizeOption.twoMB.rawValue,
             maxRamBufferBytes: 24 * 1024 * 1024,
             canUnloadCleanly: true,
@@ -148,7 +148,7 @@ public struct ConsoleSpec: Identifiable, Hashable, Sendable {
             shortName: "PSP",
             tier: .tier4,
             targetCoreName: "PPSSPP (IR Interpreter / JIT)",
-            frameworkName: "KernelCorePPSSPP.framework",
+            frameworkName: "KernelCoreLibretro.framework",
             ioHookDescription: "Subclase FileLoader sobre caché circular",
             jitRequirement: .optional,
             minimumRAMGB: 3,
@@ -297,6 +297,14 @@ public enum ROMFormatValidator {
     /// Solid compression formats explicitly prohibited for direct block streaming.
     public static let forbiddenSolidFormats: Set<String> = ["zip", "rar", "7z", "nsz"]
 
+    /// Per-console containers that are installers, not bootable images, so they can never be
+    /// streamed block by block.
+    public static let nonBootableFormats: [ConsoleID: [String: String]] = [
+        .threeDS: [
+            "cia": "Los .cia son paquetes de instalación para la NAND de la 3DS, no imágenes arrancables. Conviértelo a .zcci o .cci descifrado."
+        ]
+    ]
+
     public static func validate(format rawFormat: String, for consoleID: ConsoleID) -> FormatValidationResult {
         let normalized = rawFormat
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -308,6 +316,10 @@ public enum ROMFormatValidator {
                 format: normalized,
                 explanation: "Los archivos .\(normalized) usan compresión sólida secuencial sin índice aleatorio. Descomprímelo o conviértelo a un formato indexado por bloques (\(consoleID.spec.supportedFormats.map { ".\($0)" }.joined(separator: ", ")))."
             )
+        }
+
+        if let explanation = nonBootableFormats[consoleID]?[normalized] {
+            return .rejectedSolidCompression(format: normalized, explanation: explanation)
         }
 
         let allowed = consoleID.spec.supportedFormats

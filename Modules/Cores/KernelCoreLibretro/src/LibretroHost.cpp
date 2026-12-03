@@ -1,4 +1,5 @@
 #include "LibretroVfsBridge.hpp"
+#include "LibretroVulkanFrontend.hpp"
 #include "kernel_core_abi.h"
 #include "libretro.h"
 
@@ -8,11 +9,15 @@
 #include <condition_variable>
 #include <cctype>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
+#include <unistd.h>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -21,6 +26,7 @@
 
 #if defined(__APPLE__)
 #include <pthread/qos.h>
+extern "C" int csops(pid_t pid, unsigned int ops, void* useraddr, size_t usersize);
 #endif
 
 namespace fs = std::filesystem;
@@ -116,6 +122,7 @@ struct LibretroHostInstance {
     std::string shader_cache_dir;
     std::string resolved_system_dir;
     std::string virtual_content_path;
+    std::string stream_alias_path;
 
     void* subcore_handle = nullptr;
     LibretroSymbols syms{};
@@ -141,6 +148,14 @@ struct LibretroHostInstance {
     std::atomic<bool> paused{false};
     std::atomic<bool> stop_requested{false};
     std::atomic<double> current_fps{0.0};
+
+    // Phase 4A: libretro HW render (Vulkan via shared MoltenVK.framework).
+    bool hw_render_requested = false;
+    bool hw_context_live = false;
+    struct retro_hw_render_callback hw_render{};
+    std::unique_ptr<kernelplay::LibretroVulkanFrontend> vulkan;
+    using fn_set_stream_vtable_t = void (*)(const CSStreamVTable*);
+    fn_set_stream_vtable_t set_stream_vtable = nullptr;
 };
 
 std::mutex g_active_host_mutex;
@@ -208,6 +223,20 @@ uint64_t fnv1a_hash(const uint8_t* data, size_t size) {
     return hash;
 }
 
+// CS_DEBUGGED (0x10000000) is set once a debugger / JIT enabler (StikDebug, SideJITServer,
+// AltJIT) attached to the process, which is the only state where iOS allows RWX pages.
+bool host_jit_available() {
+#if defined(__APPLE__)
+    uint32_t flags = 0;
+    if (csops(getpid(), 0, &flags, sizeof(flags)) != 0) {
+        return false;
+    }
+    return (flags & 0x10000000u) != 0;
+#else
+    return false;
+#endif
+}
+
 uint32_t map_retro_pixel_format(enum retro_pixel_format fmt) {
     switch (fmt) {
         case RETRO_PIXEL_FORMAT_XRGB8888:
@@ -249,6 +278,33 @@ void seed_curated_core_options(LibretroHostInstance* host) {
     host->core_options["melonds_screen_gap"] = "0";
     host->core_options["melonds_jit_enable"] = "disabled";
     host->core_options["melonds_opengl_renderer"] = "disabled";
+
+    // PPSSPP (Phase 4A): IR interpreter unless a JIT enabler attached (CS_DEBUGGED), Vulkan via
+    // MoltenVK, internal resolution from the session's resolution scale (1x/2x/3x).
+    const bool jit = host_jit_available();
+    host->core_options["ppsspp_cpu_core"] = jit ? "JIT" : "IR JIT";
+    host->core_options["ppsspp_backend"] = "auto";
+    const int scale = std::clamp(static_cast<int>(std::lround(host->params.resolution_scale)), 1, 3);
+    host->core_options["ppsspp_internal_resolution"] =
+        scale == 3 ? "1440x816" : (scale == 2 ? "960x544" : "480x272");
+    host->core_options["ppsspp_frameskip"] = "Off";
+    host->core_options["ppsspp_fast_memory"] = "enabled";
+    host->core_options["ppsspp_language"] = "Automatic";
+
+    // Azahar (Phase 4B): Vulkan via MoltenVK (auto = frontend preferred HW render), Dynarmic
+    // only with a JIT enabler (the KernelPlay build honours GET_JIT_CAPABLE on iOS), touch via
+    // RETRO_DEVICE_POINTER (whole-frame coords, clamped by the core to the bottom screen),
+    // user dir = <saves>/Azahar (sysdata synced from Documents/System*/3ds by the app).
+    host->core_options["citra_graphics_api"] = "auto";
+    host->core_options["citra_use_cpu_jit"] = jit ? "enabled" : "disabled";
+    host->core_options["citra_use_hw_shader"] = "enabled";
+    host->core_options["citra_use_disk_shader_cache"] = "enabled";
+    host->core_options["citra_resolution_factor"] = std::to_string(scale);
+    host->core_options["citra_layout_option"] = "default";
+    host->core_options["citra_swap_screen"] = "Top";
+    host->core_options["citra_use_libretro_save_path"] = "LibRetro Default";
+    host->core_options["citra_enable_touch_touchscreen"] = "enabled";
+    host->core_options["citra_enable_mouse_touchscreen"] = "disabled";
 }
 
 void register_option_if_unset(LibretroHostInstance* host, const char* key, const char* def_val) {
@@ -520,8 +576,55 @@ bool RETRO_CALLCONV host_environment_callback(unsigned cmd, void* data) {
         }
 
         case RETRO_ENVIRONMENT_GET_JIT_CAPABLE:
-            if (data) *static_cast<bool*>(data) = false;
+            if (data) *static_cast<bool*>(data) = host_jit_available();
             return true;
+
+        case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+            if (!data) return false;
+            *static_cast<unsigned*>(data) = kernelplay::LibretroVulkanFrontend::is_moltenvk_available()
+                ? static_cast<unsigned>(RETRO_HW_CONTEXT_VULKAN)
+                : static_cast<unsigned>(RETRO_HW_CONTEXT_NONE);
+            return true;
+
+        case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+            if (!data) return false;
+            auto* cb = static_cast<struct retro_hw_render_callback*>(data);
+            // Only Vulkan (MoltenVK) is offered; GL/GLES cores fall back to software rendering.
+            if (cb->context_type != RETRO_HW_CONTEXT_VULKAN
+                || !kernelplay::LibretroVulkanFrontend::is_moltenvk_available()) {
+                return false;
+            }
+            cb->get_current_framebuffer = nullptr;
+            cb->get_proc_address = nullptr;
+            host->hw_render = *cb;
+            host->hw_render_requested = true;
+            if (!host->vulkan) {
+                host->vulkan = std::make_unique<kernelplay::LibretroVulkanFrontend>();
+            }
+            return true;
+        }
+
+        case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
+            if (!data || !host->vulkan) return false;
+            host->vulkan->set_negotiation_interface(data);
+            return true;
+
+        case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE: {
+            if (!data || !host->vulkan || !host->vulkan->is_ready()) return false;
+            *static_cast<const struct retro_hw_render_interface**>(data) = host->vulkan->hw_render_interface();
+            return true;
+        }
+
+        case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: {
+            if (!data) return false;
+            auto* support = static_cast<struct retro_hw_render_context_negotiation_interface*>(data);
+            if (support->interface_type == RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN) {
+                support->interface_version = 1; // v1 create_device path only
+                return true;
+            }
+            support->interface_version = 0;
+            return true;
+        }
 
         case RETRO_ENVIRONMENT_GET_FASTFORWARDING:
             if (data) *static_cast<bool*>(data) = false;
@@ -543,6 +646,20 @@ void RETRO_CALLCONV host_video_refresh(
     if (!host || !data || width == 0 || height == 0) {
         return; // Null data means duplicate frame; Metal layer keeps prior texture.
     }
+    uint32_t frame_format = host->pixel_format;
+    if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+        if (!host->vulkan || !host->vulkan->is_ready()) {
+            return;
+        }
+        const void* pixels = nullptr;
+        size_t hw_pitch = 0;
+        if (!host->vulkan->readback(width, height, &pixels, &hw_pitch)) {
+            return;
+        }
+        data = pixels;
+        pitch = hw_pitch;
+        frame_format = KP_PIXEL_FORMAT_XRGB8888;
+    }
     if (host->params.on_video_frame) {
         const auto& g = host->av_info.geometry;
         const double aspect = g.aspect_ratio > 0.0f
@@ -554,7 +671,7 @@ void RETRO_CALLCONV host_video_refresh(
             width,
             height,
             pitch,
-            host->pixel_format,
+            frame_format,
             aspect
         );
     }
@@ -715,9 +832,51 @@ void emulation_thread_main(LibretroHostInstance* host) {
     }
 }
 
+/// Azahar validates its content path with stat() (FileUtil::Exists/GetSize) before opening it
+/// through the libretro VFS, so it gets a real path instead of `csvfs://`.
+bool core_needs_stat_alias(const LibretroHostInstance* host) {
+    return host->core_library_path.find("KernelCoreAzahar") != std::string::npos;
+}
+
+/// Creates a sparse placeholder (no allocated blocks) sized like the remote ROM under
+/// $TMPDIR/KernelPlayStream/. The VFS bridge serves every open of that path from the stream;
+/// the file is removed on unload and lives in tmp so a crash never leaves ROM data behind.
+std::string create_stream_alias(const LibretroHostInstance* host, const std::string& ext) {
+    if (!host->params.rom_stream.get_size) return {};
+    const int64_t size = host->params.rom_stream.get_size(host->params.rom_stream.context);
+    if (size <= 0) return {};
+
+    std::error_code ec;
+    const char* tmp_env = std::getenv("TMPDIR");
+    std::filesystem::path dir = (tmp_env && tmp_env[0]) ? std::filesystem::path(tmp_env)
+                                                        : std::filesystem::temp_directory_path(ec);
+    if (dir.empty()) return {};
+    dir /= "KernelPlayStream";
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return {};
+
+    const std::filesystem::path file = dir / (sanitize_id(host->game_id) + (ext.empty() ? "" : "." + ext));
+    std::filesystem::remove(file, ec);
+    {
+        std::ofstream placeholder(file, std::ios::binary | std::ios::trunc);
+        if (!placeholder) return {};
+    }
+    std::filesystem::resize_file(file, static_cast<std::uintmax_t>(size), ec);
+    if (ec) {
+        std::filesystem::remove(file, ec);
+        return {};
+    }
+    return file.string();
+}
+
 void cleanup_loaded_core_locked(LibretroHostInstance* host) {
     if (host->game_loaded) {
         flush_sram_locked(host);
+        // Same order as RetroArch's core_unload_game: HW context goes first, then the game.
+        if (host->hw_context_live && host->hw_render.context_destroy) {
+            host->hw_render.context_destroy();
+        }
+        host->hw_context_live = false;
         host->syms.unload_game();
         host->game_loaded = false;
     }
@@ -725,9 +884,27 @@ void cleanup_loaded_core_locked(LibretroHostInstance* host) {
         host->syms.deinit();
         host->core_initialized = false;
     }
+    // The Vulkan device must die after retro_deinit and before dlclose (the negotiation
+    // callbacks live inside the sub-core image).
+    if (host->vulkan) {
+        host->vulkan->shutdown();
+        host->vulkan.reset();
+    }
+    host->hw_render_requested = false;
+    host->hw_render = {};
+    if (host->set_stream_vtable) {
+        host->set_stream_vtable(nullptr);
+        host->set_stream_vtable = nullptr;
+    }
     host->rom_buffer.clear();
     host->rom_buffer.shrink_to_fit();
     kp_vfs_bridge_clear_active_stream();
+    if (!host->stream_alias_path.empty()) {
+        kp_vfs_bridge_set_stream_alias(nullptr);
+        std::error_code alias_ec;
+        std::filesystem::remove(host->stream_alias_path, alias_ec);
+        host->stream_alias_path.clear();
+    }
 
     if (host->subcore_handle) {
         dlclose(host->subcore_handle);
@@ -823,6 +1000,12 @@ int32_t core_start(KPEmulatorCoreHandle instance) {
     }
 
     kp_vfs_bridge_set_active_stream(&host->params.rom_stream);
+    // Cores patched for KernelPlay (PPSSPP) read `csvfs://` paths straight from the stream.
+    host->set_stream_vtable = reinterpret_cast<LibretroHostInstance::fn_set_stream_vtable_t>(
+        dlsym(host->subcore_handle, "kp_ppsspp_set_stream_vtable"));
+    if (host->set_stream_vtable) {
+        host->set_stream_vtable(&host->params.rom_stream);
+    }
     seed_curated_core_options(host);
 
     host->syms.get_system_info(&host->sys_info);
@@ -838,6 +1021,14 @@ int32_t core_start(KPEmulatorCoreHandle instance) {
 
     const std::string ext = lowercase_ascii(host->rom_format);
     host->virtual_content_path = "csvfs://" + sanitize_id(host->game_id) + (ext.empty() ? "" : "." + ext);
+    if (core_needs_stat_alias(host)) {
+        const std::string alias = create_stream_alias(host, ext);
+        if (!alias.empty()) {
+            host->stream_alias_path = alias;
+            host->virtual_content_path = alias;
+            kp_vfs_bridge_set_stream_alias(alias.c_str());
+        }
+    }
 
     struct retro_game_info game_info{};
     game_info.path = host->virtual_content_path.c_str();
@@ -868,6 +1059,23 @@ int32_t core_start(KPEmulatorCoreHandle instance) {
         return -5;
     }
     host->game_loaded = true;
+
+    if (host->hw_render_requested) {
+        if (!host->vulkan || !host->vulkan->init()) {
+            std::fprintf(stderr, "[KernelLibretro] Vulkan (MoltenVK) init failed: %s
+",
+                         host->vulkan ? host->vulkan->last_error() : "no frontend");
+            std::lock_guard<std::mutex> core_lock(host->core_mutex);
+            cleanup_loaded_core_locked(host);
+            std::lock_guard<std::mutex> active_lock(g_active_host_mutex);
+            if (g_active_host == host) g_active_host = nullptr;
+            return -6;
+        }
+        if (host->hw_render.context_reset) {
+            host->hw_render.context_reset();
+        }
+        host->hw_context_live = true;
+    }
 
     if (host->syms.set_controller_port_device) {
         host->syms.set_controller_port_device(0, RETRO_DEVICE_JOYPAD);

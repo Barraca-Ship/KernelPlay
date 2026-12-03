@@ -648,6 +648,18 @@ final class CloudStreamVFSTests: XCTestCase {
     func testNDSTouchCoordinateMappingAndCoreRouting() {
         XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .snes), "CoreSnes9x.framework")
         XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .nds), "CoreMelonDS.framework")
+        XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .psp), "KernelCorePPSSPP.framework")
+        XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .threeDS), "KernelCoreAzahar.framework")
+        XCTAssertEqual(ConsoleID.threeDS.spec.frameworkName, "KernelCoreLibretro.framework")
+        XCTAssertTrue(ROMFormatValidator.validate(format: "zcci", for: .threeDS).isValid)
+        XCTAssertTrue(ROMFormatValidator.validate(format: ".CCI", for: .threeDS).isValid)
+        if case .rejectedSolidCompression(let format, _) = ROMFormatValidator.validate(format: "cia", for: .threeDS) {
+            XCTAssertEqual(format, "cia")
+        } else {
+            XCTFail(".cia must be rejected for 3DS with a warning")
+        }
+        XCTAssertEqual(TeldriveCatalogProvider.detectConsole(folderPath: "/roms", fileName: "Game.zcci"), .threeDS)
+        XCTAssertEqual(ConsoleID.psp.spec.frameworkName, "KernelCoreLibretro.framework")
 
         // Container wide landscape (800x400), vertical NDS dual screen aspect 256/384 = 0.6667
         let landscapeSize = CGSize(width: 800, height: 400)

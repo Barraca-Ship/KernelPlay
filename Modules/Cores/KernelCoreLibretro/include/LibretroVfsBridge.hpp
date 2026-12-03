@@ -17,7 +17,12 @@ void kp_vfs_bridge_set_active_stream(const CSStreamVTable* vtable);
 /// Clears the active remote stream callback table on session shutdown.
 void kp_vfs_bridge_clear_active_stream(void);
 
-/// Returns true when `path` uses the KernelPlay virtual streaming scheme (`csvfs://`).
+/// Registers a real path (sparse placeholder) that is routed to the active stream like a
+/// `csvfs://` path; pass NULL/"" to clear. For cores that stat() their content path directly.
+void kp_vfs_bridge_set_stream_alias(const char* real_path);
+
+/// Returns true when `path` uses the KernelPlay virtual streaming scheme (`csvfs://`) or is
+/// the registered stream alias.
 bool kp_vfs_bridge_is_virtual_path(const char* path);
 
 /// Handles `RETRO_ENVIRONMENT_GET_VFS_INTERFACE` requests up to v3.

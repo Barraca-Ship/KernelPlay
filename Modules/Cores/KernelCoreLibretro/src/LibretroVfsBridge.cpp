@@ -42,9 +42,17 @@ std::mutex g_bridge_mutex;
 bool g_has_active_stream = false;
 CSStreamVTable g_active_stream{};
 
+// Optional real-filesystem alias of the streamed ROM (a sparse placeholder with the stream's
+// size). Cores that stat() their content path outside the VFS (Azahar's FileUtil::Exists /
+// GetSize) see a real file, while every VFS open/read of that path is served by the stream.
+std::mutex g_alias_mutex;
+std::string g_stream_alias;
+
 bool starts_with_csvfs(const char* path) {
     if (!path) return false;
-    return std::strncmp(path, "csvfs://", 8) == 0;
+    if (std::strncmp(path, "csvfs://", 8) == 0) return true;
+    std::lock_guard<std::mutex> lock(g_alias_mutex);
+    return !g_stream_alias.empty() && g_stream_alias == path;
 }
 
 int64_t seek_file64(FILE* f, int64_t offset, int origin) {
@@ -503,6 +511,11 @@ void kp_vfs_bridge_clear_active_stream(void) {
     std::lock_guard<std::mutex> lock(g_bridge_mutex);
     g_active_stream = CSStreamVTable{};
     g_has_active_stream = false;
+}
+
+void kp_vfs_bridge_set_stream_alias(const char* real_path) {
+    std::lock_guard<std::mutex> lock(g_alias_mutex);
+    g_stream_alias = (real_path && real_path[0] != '\0') ? std::string(real_path) : std::string();
 }
 
 bool kp_vfs_bridge_is_virtual_path(const char* path) {

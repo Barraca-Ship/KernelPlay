@@ -88,6 +88,24 @@ jobs:
           chmod +x scripts/build_libretro_cores_ios.sh
           bash scripts/build_libretro_cores_ios.sh build/Cores/iphoneos build/CoreSources
 
+      - name: Cache MoltenVK (shared Vulkan driver, iOS arm64)
+        uses: actions/cache@v4
+        with:
+          path: build/MoltenVK
+          key: ios-arm64-MoltenVK-v1.4.2-${{ hashFiles('scripts/fetch_moltenvk.sh') }}
+
+      - name: Fetch MoltenVK v1.4.2 (official Khronos release)
+        run: bash scripts/fetch_moltenvk.sh build/MoltenVK
+
+      - name: Cache KernelCorePPSSPP (arm64)
+        uses: actions/cache@v4
+        with:
+          path: build/Cores/iphoneos/KernelCorePPSSPP.framework
+          key: ios-arm64-v1-KernelCorePPSSPP-fa50bb197606-${{ hashFiles('scripts/build_ppsspp_ios.sh', 'scripts/ppsspp_patch/**', 'Modules/CloudStreamVFS/include/cloud_stream_vfs.h', 'Modules/CoreAdapters/Cpp/CloudStreamReader.hpp') }}
+
+      - name: Build & Verify KernelCorePPSSPP (PPSSPP v1.20.4 libretro, Vulkan/MoltenVK)
+        run: bash scripts/build_ppsspp_ios.sh build/Cores/iphoneos build/CoreSources
+
       - name: Select Available iPhone Simulator
         id: sim
         run: |
@@ -140,9 +158,12 @@ jobs:
           cp -R build/Cores/iphoneos/CorePCSXReARMed.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/CoreSnes9x.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/CoreMelonDS.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/KernelCorePPSSPP.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/MoltenVK/MoltenVK.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          rm -f build/ipa_stage/Payload/KernelPlay.app/Frameworks/*.framework/.kernel-core-sha
 
           echo "=== Verifying Embedded arm64 Frameworks in KernelPlay.app/Frameworks ==="
-          for fw in KernelCoreLibretro CoreMGBA CorePCSXReARMed CoreSnes9x CoreMelonDS; do
+          for fw in KernelCoreLibretro CoreMGBA CorePCSXReARMed CoreSnes9x CoreMelonDS KernelCorePPSSPP MoltenVK; do
             BIN="build/ipa_stage/Payload/KernelPlay.app/Frameworks/${fw}.framework/${fw}"
             test -f "$BIN"
             LIPO_OUT="$(lipo -info "$BIN")"
@@ -159,8 +180,11 @@ jobs:
             fi
           done
 
+          du -sh build/ipa_stage/Payload/KernelPlay.app/Frameworks/*.framework
+
           cd build/ipa_stage
           zip -r -y -0 ../KernelPlay.ipa Payload
+          ls -lh ../KernelPlay.ipa
 
       - name: Upload KernelPlay.ipa Artifact
         uses: actions/upload-artifact@v4
