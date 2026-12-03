@@ -7,13 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       macos_runner:
-        description: 'Runner de macOS (usa macos-14 si macos-15 tiene cola)'
+        description: 'Runner de macOS (macos-14 retirado; usa macos-26 o macos-15-intel si macos-15 no tiene capacidad)'
         required: false
         default: 'macos-15'
         type: choice
         options:
           - macos-15
-          - macos-14
+          - macos-26
+          - macos-15-intel
+          - macos-latest
 
 jobs:
   test-vfs-windows:
