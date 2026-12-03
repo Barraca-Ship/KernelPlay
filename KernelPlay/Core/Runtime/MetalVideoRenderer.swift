@@ -1,3 +1,4 @@
+import CCoreAdapters
 import Foundation
 import Metal
 import QuartzCore

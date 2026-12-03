@@ -1,4 +1,5 @@
 import CCloudStreamVFS
+import CCoreAdapters
 import Foundation
 import QuartzCore
 import UIKit

@@ -1,3 +1,4 @@
+import CCoreAdapters
 import Darwin
 import Foundation
 import Observation

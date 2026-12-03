@@ -20,6 +20,7 @@ settings:
       - $(PROJECT_DIR)/Modules/CoreAdapters/include
     SWIFT_INCLUDE_PATHS:
       - $(PROJECT_DIR)/Modules/CloudStreamVFS/include
+      - $(PROJECT_DIR)/Modules/CoreAdapters/include
 
 schemes:
   KernelPlay:
@@ -133,3 +134,4 @@ targets:
         SWIFT_INCLUDE_PATHS:
           - "$(inherited)"
           - $(PROJECT_DIR)/Modules/CloudStreamVFS/include
+          - $(PROJECT_DIR)/Modules/CoreAdapters/include

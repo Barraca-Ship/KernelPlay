@@ -612,6 +612,7 @@ final class CloudStreamVFSTests: XCTestCase {
         )
     }
 
+    @MainActor
     func testTeldriveProfileLimitsAndRetryAfterParser() {
         let config = VFSConfiguration(
             cacheRootDirectory: tempCacheRoot,

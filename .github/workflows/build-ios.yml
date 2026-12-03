@@ -9,7 +9,7 @@ on:
       macos_runner:
         description: 'Runner de macOS (macos-14 retirado; usa macos-26 o macos-15-intel si macos-15 no tiene capacidad)'
         required: false
-        default: 'macos-26'
+        default: 'macos-15'
         type: choice
         options:
           - macos-15
@@ -36,7 +36,7 @@ jobs:
 
   build-and-test-ios:
     name: Build Unsigned IPA & Run XCTests (macOS)
-    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

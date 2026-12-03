@@ -1,0 +1,4 @@
+module CCoreAdapters {
+    header "kernel_core_abi.h"
+    export *
+}
