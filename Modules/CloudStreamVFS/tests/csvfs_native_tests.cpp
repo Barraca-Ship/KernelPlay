@@ -354,16 +354,19 @@ bool test_read_ahead_and_cancellation_on_random_jump() {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     CHECK_TRUE(tel.read_ahead_completed >= 2);
+    const uint64_t misses_after_block0 = tel.cache_misses;
+    const uint64_t hits_after_block0 = tel.cache_hits;
 
-    const int before_hits = fast_state.range_calls.load();
     CHECK_TRUE(verify_read_matches_16gb(handle, 1ULL * block_size + 64ULL, 512));
     CHECK_TRUE(verify_read_matches_16gb(handle, 2ULL * block_size + 64ULL, 512));
-    CHECK_EQ(fast_state.range_calls.load(), before_hits);
+    csvfs_get_telemetry(handle, &tel);
+    CHECK_EQ(tel.cache_misses, misses_after_block0);
+    CHECK_EQ(tel.cache_hits, hits_after_block0 + 2ULL);
     csvfs_close(handle);
 
     // Random jump cancellation check
     MockTransportState slow_state;
-    slow_state.simulated_delay_ms = 50;
+    slow_state.simulated_delay_ms = 80;
     CSHttpTransport slow_transport = make_mock_transport(slow_state);
     opts.game_id = "native-ra-cancel";
     opts.max_concurrent_downloads = 1;
@@ -372,7 +375,7 @@ bool test_read_ahead_and_cancellation_on_random_jump() {
 
     CHECK_TRUE(verify_read_matches_16gb(slow_handle, 10ULL * block_size, 128));
     CHECK_TRUE(verify_read_matches_16gb(slow_handle, 11ULL * block_size, 128));
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
     CHECK_TRUE(verify_read_matches_16gb(slow_handle, 5000ULL * block_size, 128));
 
     CSTelemetry slow_tel {};

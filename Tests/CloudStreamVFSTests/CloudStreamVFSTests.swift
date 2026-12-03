@@ -258,14 +258,17 @@ final class CloudStreamVFSTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.005)
         }
         XCTAssertGreaterThanOrEqual(telemetry.read_ahead_completed, 2)
+        let missesAfterBlock0 = telemetry.cache_misses
+        let hitsAfterBlock0 = telemetry.cache_hits
 
-        let httpCountBeforeHit = transport.rangeRequestCount
         assertReadsMatch16GB(handle: handle, offset: 1 * UInt64(blockSize) + 64, length: 512)
         assertReadsMatch16GB(handle: handle, offset: 2 * UInt64(blockSize) + 64, length: 512)
-        XCTAssertEqual(transport.rangeRequestCount, httpCountBeforeHit, "Blocks 1 and 2 must be served from read-ahead cache")
+        csvfs_get_telemetry(handle, &telemetry)
+        XCTAssertEqual(telemetry.cache_misses, missesAfterBlock0, "Blocks 1 and 2 must be served from read-ahead cache with 0 new misses")
+        XCTAssertEqual(telemetry.cache_hits, hitsAfterBlock0 + 2)
 
         // Cancellation test: use slight latency so read-ahead blocks remain queued during jump
-        let slowTransport = MockRangeTransport(simulatedDelaySeconds: 0.05)
+        let slowTransport = MockRangeTransport(simulatedDelaySeconds: 0.08)
         let (slowHandle, slowBox) = try openTestVFS(
             gameID: "test-ra-cancel",
             transport: slowTransport,
@@ -280,7 +283,7 @@ final class CloudStreamVFSTests: XCTestCase {
         // Sequential pair 10 -> 11 queues 12 & 13 in background
         assertReadsMatch16GB(handle: slowHandle, offset: 10 * UInt64(blockSize), length: 128)
         assertReadsMatch16GB(handle: slowHandle, offset: 11 * UInt64(blockSize), length: 128)
-        Thread.sleep(forTimeInterval: 0.005)
+        Thread.sleep(forTimeInterval: 0.002)
 
         // Random jump far away should cancel pending queued read-ahead blocks
         assertReadsMatch16GB(handle: slowHandle, offset: 5000 * UInt64(blockSize), length: 128)

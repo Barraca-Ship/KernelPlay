@@ -62,7 +62,7 @@ FileHandle open_cache_file(const std::string& utf8_path) noexcept {
     HANDLE h = ::CreateFileW(
         wide_path.c_str(),
         GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
         CREATE_ALWAYS,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
@@ -282,6 +282,28 @@ uint64_t directory_size_bytes_utf8(const std::string& utf8_path) noexcept {
     for (const auto& entry : fs::recursive_directory_iterator(p, ec)) {
         if (ec) break;
         if (entry.is_regular_file(ec)) {
+#ifdef _WIN32
+            // On Windows NTFS, directory FindData caches 0 bytes while a handle is open and unflushed.
+            // Query live stream EOF via GetFileSizeEx with FILE_READ_ATTRIBUTES.
+            HANDLE attr_h = ::CreateFileW(
+                entry.path().c_str(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                nullptr
+            );
+            if (attr_h != INVALID_HANDLE_VALUE) {
+                LARGE_INTEGER li {};
+                if (::GetFileSizeEx(attr_h, &li) && li.QuadPart >= 0) {
+                    total += static_cast<uint64_t>(li.QuadPart);
+                    ::CloseHandle(attr_h);
+                    continue;
+                }
+                ::CloseHandle(attr_h);
+            }
+#endif
             const auto sz = entry.file_size(ec);
             if (!ec) total += static_cast<uint64_t>(sz);
         }
