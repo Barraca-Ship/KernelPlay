@@ -1,5 +1,5 @@
 #include "kernel_core_abi.h"
-#include "KernelDolphinHooks.h"
+#include "Common/KernelDolphinHooks.h"
 
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
