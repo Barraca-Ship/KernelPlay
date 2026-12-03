@@ -83,14 +83,22 @@ public final class AppSettingsStore {
     ) -> VFSConfiguration {
         let spec = game.consoleSpec
         let blockSize: Int
-        if sourceProfile == .teldrive && spec.id == .ps1 {
+        if (sourceProfile == .teldrive || sourceProfile == .telegramDirect) && spec.id == .ps1 {
             blockSize = VFSBlockSizeOption.twoMB.rawValue
         } else {
             blockSize = spec.defaultBlockSizeBytes
         }
         let ramBufferCap = spec.maxRamBufferBytes
-        let maxConcurrency = sourceProfile == .teldrive ? 2 : (spec.tier == .tier1 ? 2 : 3)
-        let readAheadCount = sourceProfile == .teldrive ? 1 : 2
+        let maxConcurrency: Int
+        switch sourceProfile {
+        case .teldrive:
+            maxConcurrency = 2
+        case .telegramDirect:
+            maxConcurrency = spec.tier == .tier1 ? 2 : 3
+        case .standard:
+            maxConcurrency = spec.tier == .tier1 ? 2 : 3
+        }
+        let readAheadCount = (sourceProfile == .teldrive || sourceProfile == .telegramDirect) ? 1 : 2
 
         return VFSConfiguration(
             cacheRootDirectory: StorageLayout.cloudStreamCacheRoot,

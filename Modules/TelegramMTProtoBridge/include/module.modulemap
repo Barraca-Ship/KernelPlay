@@ -1,0 +1,4 @@
+module CKernelTelegramBridge {
+    header "kernel_telegram_bridge.h"
+    export *
+}

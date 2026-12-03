@@ -9,6 +9,7 @@ public struct SettingsView: View {
 
     @State private var showAddSourceSheet = false
     @State private var showAddTeldriveSheet = false
+    @State private var showTelegramDirectSheet = false
     @State private var steamGridKey: String = SourceCredentialStore.loadSteamGridDBKey() ?? ""
     @State private var steamGridSavedBanner = false
     @State private var currentCacheBytes: Int64 = StorageLayout.currentStreamCacheBytes()
@@ -111,6 +112,12 @@ public struct SettingsView: View {
                 }
 
                 Button {
+                    showTelegramDirectSheet = true
+                } label: {
+                    Label("Conectar Telegram Directo (Sin servidor)", systemImage: "bolt.shield.fill")
+                }
+
+                Button {
                     showAddTeldriveSheet = true
                 } label: {
                     Label("Conectar Teldrive (Telegram)", systemImage: "paperplane.fill")
@@ -206,6 +213,9 @@ public struct SettingsView: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Cerrar") { dismiss() }
             }
+        }
+        .sheet(isPresented: $showTelegramDirectSheet) {
+            AddTelegramDirectSheet()
         }
         .sheet(isPresented: $showAddTeldriveSheet) {
             AddTeldriveSourceSheet()

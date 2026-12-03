@@ -33,6 +33,7 @@ public enum StreamAuthCredential: Equatable, Sendable {
 public enum StreamSourceProfile: String, Codable, Equatable, Sendable {
     case standard
     case teldrive
+    case telegramDirect
 }
 
 public struct VFSConfiguration: Equatable, Sendable {

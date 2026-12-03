@@ -23,6 +23,7 @@ public struct CatalogManifest: Codable, Equatable, Sendable {
 public enum CatalogSourceKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case jsonManifest = "json"
     case teldrive = "teldrive"
+    case telegramDirect = "telegram_direct"
 
     public var id: String { rawValue }
 
@@ -30,6 +31,7 @@ public enum CatalogSourceKind: String, Codable, CaseIterable, Identifiable, Send
         switch self {
         case .jsonManifest: return "Manifiesto JSON (LAN / HTTPS)"
         case .teldrive: return "Teldrive (Nube Telegram)"
+        case .telegramDirect: return "Telegram Directo (MTProto iOS)"
         }
     }
 }

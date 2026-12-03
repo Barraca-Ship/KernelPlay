@@ -18,7 +18,37 @@ public enum SourceCredentialStore {
 
         var insert = query
         insert[kSecValueData as String] = data
+        insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(insert as CFDictionary, nil)
+    }
+
+    public static func saveSecureData(_ data: Data, for account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+        guard !data.isEmpty else { return }
+
+        var insert = query
+        insert[kSecValueData as String] = data
+        insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(insert as CFDictionary, nil)
+    }
+
+    public static func loadSecureData(for account: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess else { return nil }
+        return result as? Data
     }
 
     public static func loadSecret(for sourceID: String) -> String? {
@@ -106,6 +136,9 @@ public final class CatalogService {
     public func sourceProfile(for game: Game) -> StreamSourceProfile {
         if let profile = gameSourceProfiles[game.id] {
             return profile
+        }
+        if game.id.hasPrefix("tgdirect-") {
+            return .telegramDirect
         }
         return game.id.hasPrefix("teldrive-") ? .teldrive : .standard
     }
@@ -208,6 +241,39 @@ public final class CatalogService {
         await syncRemoteSources()
     }
 
+    public func addTelegramDirectSource(
+        name: String,
+        channelID: String,
+        channelTitle: String
+    ) async {
+        let cleanID = channelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = channelTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        TelegramDirectBridge.shared.saveSelectedChannel(channelID: cleanID, title: cleanTitle)
+
+        let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (cleanTitle.isEmpty ? "Telegram Directo" : cleanTitle)
+            : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = URL(string: "tgdirect://\(cleanID)") ?? URL(string: "tgdirect://channel")!
+
+        if let existingIdx = sources.firstIndex(where: { $0.sourceKind == .telegramDirect }) {
+            sources[existingIdx].name = displayName
+            sources[existingIdx].manifestURL = url
+            sources[existingIdx].rootPath = cleanID
+            sources[existingIdx].isEnabled = true
+        } else {
+            let source = CatalogSource(
+                name: displayName,
+                sourceKind: .telegramDirect,
+                manifestURL: url,
+                rootPath: cleanID,
+                authType: .none
+            )
+            sources.append(source)
+        }
+        persistSources()
+        await syncRemoteSources()
+    }
+
     public func testTeldriveConnection(
         baseURL: URL,
         rootPath: String,
@@ -281,6 +347,24 @@ public final class CatalogService {
                     for g in result.games {
                         newCredentials[g.id] = credential
                         newProfiles[g.id] = .teldrive
+                    }
+                    aggregatedGames.append(contentsOf: result.games)
+
+                case .telegramDirect:
+                    let bridge = TelegramDirectBridge.shared
+                    _ = bridge.ensureInitializedFromKeychain()
+                    let storedChannel = bridge.loadStoredConfig().channelID
+                    let targetChannel = storedChannel.isEmpty ? source.rootPath : storedChannel
+                    let provider = TelegramDirectCatalogProvider()
+                    let result = try await provider.syncCatalog(channelIDRaw: targetChannel, bridge: bridge)
+                    source.lastSyncedAt = .now
+                    source.lastGameCount = result.games.count
+                    source.lastRejectedFormatCount = result.ignoredFiles.count
+                    source.lastFoldersScanned = 1
+                    updatedSources[index] = source
+                    for g in result.games {
+                        newCredentials[g.id] = .none
+                        newProfiles[g.id] = .telegramDirect
                     }
                     aggregatedGames.append(contentsOf: result.games)
 

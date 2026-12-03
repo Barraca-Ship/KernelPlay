@@ -56,6 +56,24 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Set up Go 1.26 (MTProto Bridge)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache-dependency-path: Modules/TelegramMTProtoBridge/go.mod
+
+      - name: Cache KernelTelegramBridge (xcframework)
+        uses: actions/cache@v4
+        with:
+          path: build/Telegram
+          key: ios-arm64-v1-KernelTelegramBridge-${{ hashFiles('Modules/TelegramMTProtoBridge/**', 'scripts/build_telegram_bridge_ios.sh') }}
+
+      - name: Run Go Unit Tests & Build KernelTelegramBridge.xcframework
+        run: |
+          chmod +x scripts/build_telegram_bridge_ios.sh
+          (cd Modules/TelegramMTProtoBridge && go mod tidy && go test -v ./...)
+          bash scripts/build_telegram_bridge_ios.sh build/Telegram
+
       - name: Generate Xcode Project
         run: xcodegen generate
 

@@ -17,6 +17,12 @@ public enum RomTitleNormalizer {
         var value = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return rawName }
 
+        // 0. Strip trailing split-archive segment markers (.001, .002, .part1) before ROM extension detection
+        if let splitRegex = try? NSRegularExpression(pattern: #"(?i)(?:\.(?:\d{3,4}|part\d{1,3}))+$"#) {
+            let range = NSRange(value.startIndex..<value.endIndex, in: value)
+            value = splitRegex.stringByReplacingMatches(in: value, range: range, withTemplate: "")
+        }
+
         // 1. Strip last known ROM/archive extension if present
         if let dotIdx = value.lastIndex(of: ".") {
             let ext = value[value.index(after: dotIdx)...].lowercased()

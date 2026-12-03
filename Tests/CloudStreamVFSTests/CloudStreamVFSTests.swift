@@ -742,4 +742,70 @@ final class CloudStreamVFSTests: XCTestCase {
         let classicDevice: UInt32 = (4 << 8) | 1
         XCTAssertEqual(manager.readInputState(port: 0, device: classicDevice, index: 0, id: 8), 1)
     }
+
+    func testTelegramDirectURLRoutingMultipartMappingAndConsoleDetection() {
+        let fakeChannelID: Int64 = -1001234567890
+
+        // Hashtags take priority over extension defaults; split suffixes (.001/.002/.part1) are stripped cleanly.
+        XCTAssertEqual(
+            TelegramDirectCatalogProvider.detectConsole(fileName: "Crisis Core (USA).iso.001", caption: "Subido para #PSP"),
+            .psp
+        )
+        XCTAssertEqual(
+            TelegramDirectCatalogProvider.detectConsole(fileName: "Xenoblade 3.xci.002", caption: "", topicHeader: "#Switch"),
+            .switch
+        )
+        XCTAssertEqual(
+            TelegramDirectCatalogProvider.detectConsole(fileName: "Metroid Prime.rvz.part1"),
+            .wii
+        )
+        XCTAssertNil(TelegramDirectCatalogProvider.detectConsole(fileName: "Mario.zip"))
+        XCTAssertNil(TelegramDirectCatalogProvider.detectConsole(fileName: "Tears.nsz.001"))
+        XCTAssertNil(TelegramDirectCatalogProvider.detectConsole(fileName: "Archive.rar"))
+
+        XCTAssertEqual(RomTitleNormalizer.normalize("Xenoblade Chronicles 3 (USA).xci.001"), "Xenoblade Chronicles 3")
+
+        let entry = TelegramVirtualFileDTO(
+            virtualId: "tgv_101",
+            displayName: "Xenoblade Chronicles 3",
+            fileName: "Xenoblade Chronicles 3 (USA).xci",
+            consoleId: ConsoleID.switch.rawValue,
+            totalSize: 3_500_000_000,
+            caption: "#Switch",
+            topicHeader: nil,
+            parts: [
+                TelegramVirtualPartDTO(msgId: 101, partNumber: 1, offsetStart: 0, size: 2_000_000_000),
+                TelegramVirtualPartDTO(msgId: 102, partNumber: 2, offsetStart: 2_000_000_000, size: 1_500_000_000)
+            ]
+        )
+
+        let games = TelegramDirectCatalogProvider.buildGames(from: [entry], channelID: fakeChannelID)
+        XCTAssertEqual(games.count, 1)
+        let game = games[0]
+        XCTAssertEqual(game.title, "Xenoblade Chronicles 3")
+        XCTAssertEqual(game.console, .switch)
+        XCTAssertEqual(game.fileSizeBytes, 3_500_000_000)
+        XCTAssertTrue(game.romUrl.absoluteString.hasPrefix("tgdirect://"))
+        XCTAssertEqual(CatalogService.shared.sourceProfile(for: game), .telegramDirect)
+
+        let parsed = TelegramDirectTransport.parseVirtualURL(game.romUrl)
+        XCTAssertEqual(parsed?.channelID, fakeChannelID)
+        XCTAssertEqual(parsed?.virtualID, "tgv_101")
+        XCTAssertEqual(parsed?.knownSize, 3_500_000_000)
+
+        let transport = TelegramDirectTransport()
+        let head = transport.performHead(url: game.romUrl)
+        XCTAssertEqual(head.statusCode, 200)
+        XCTAssertTrue(head.acceptRangesBytes)
+        XCTAssertEqual(head.contentLength, 3_500_000_000)
+
+        let tokens = TelegramDirectBridge.parseBotTokenLines("""
+        # comment
+        111111:FAKE_BOT_TOKEN_ALPHA
+
+        111111:FAKE_BOT_TOKEN_ALPHA
+        222222:FAKE_BOT_TOKEN_BETA
+        """)
+        XCTAssertEqual(tokens, ["111111:FAKE_BOT_TOKEN_ALPHA", "222222:FAKE_BOT_TOKEN_BETA"])
+    }
 }

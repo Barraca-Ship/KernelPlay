@@ -188,6 +188,8 @@ public struct TransportRangeResponse: Sendable {
 
 /// Synchronous, thread-safe transport provider bridged into `CSHttpTransport` C callbacks.
 public protocol CloudRangeTransportProvider: AnyObject, Sendable {
+    var currentNetworkHealth: VFSNetworkHealth { get }
+    var currentRetryWaitStatus: String? { get }
     func performHead(url: URL) -> TransportHeadResponse
     func performRange(
         url: URL,
@@ -197,6 +199,13 @@ public protocol CloudRangeTransportProvider: AnyObject, Sendable {
         capacity: Int
     ) -> TransportRangeResponse
     func cancelAll()
+    func onStreamClosed()
+}
+
+public extension CloudRangeTransportProvider {
+    var currentNetworkHealth: VFSNetworkHealth { .wifi }
+    var currentRetryWaitStatus: String? { nil }
+    func onStreamClosed() {}
 }
 
 public final class CTransportBridgeBox: @unchecked Sendable {

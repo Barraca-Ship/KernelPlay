@@ -31,13 +31,32 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
     private var continuations: [UUID: AsyncStream<VFSTelemetrySnapshot>.Continuation] = [:]
     private var telemetryLoopTask: Task<Void, Never>?
     private let transportFactory: @Sendable (StreamAuthCredential, StreamSourceProfile, Int) -> any CloudRangeTransportProvider
+    private let usesCustomTransportFactory: Bool
 
     public init(
-        transportFactory: @escaping @Sendable (StreamAuthCredential, StreamSourceProfile, Int) -> any CloudRangeTransportProvider = { auth, profile, retries in
-            AppleURLSessionTransport(authCredential: auth, sourceProfile: profile, maxRetries: retries)
-        }
+        transportFactory: (@Sendable (StreamAuthCredential, StreamSourceProfile, Int) -> any CloudRangeTransportProvider)? = nil
     ) {
-        self.transportFactory = transportFactory
+        if let transportFactory {
+            self.transportFactory = transportFactory
+            self.usesCustomTransportFactory = true
+        } else {
+            self.transportFactory = { auth, profile, retries in
+                AppleURLSessionTransport(authCredential: auth, sourceProfile: profile, maxRetries: retries)
+            }
+            self.usesCustomTransportFactory = false
+        }
+    }
+
+    private func resolveProvider(
+        for url: URL,
+        auth: StreamAuthCredential,
+        profile: StreamSourceProfile,
+        retries: Int
+    ) -> any CloudRangeTransportProvider {
+        if !usesCustomTransportFactory && url.scheme?.lowercased() == "tgdirect" {
+            return TelegramDirectTransport()
+        }
+        return transportFactory(auth, profile, retries)
     }
 
     deinit {
@@ -59,7 +78,7 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
     }
 
     public func probeRemoteSource(url: URL, auth: StreamAuthCredential) async throws -> VFSRemoteDescriptor {
-        let provider = transportFactory(auth, .standard, 3)
+        let provider = resolveProvider(for: url, auth: auth, profile: .standard, retries: 3)
         let head = await Task.detached(priority: .userInitiated) {
             provider.performHead(url: url)
         }.value
@@ -93,7 +112,12 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
             await closeAndPurge(gameID: existingGame.id)
         }
 
-        let provider = transportFactory(configuration.authCredential, configuration.sourceProfile, configuration.maxRetryAttempts)
+        let provider = resolveProvider(
+            for: game.romUrl,
+            auth: configuration.authCredential,
+            profile: configuration.sourceProfile,
+            retries: configuration.maxRetryAttempts
+        )
         let box = CTransportBridgeBox(provider: provider)
         let retained = Unmanaged.passRetained(box)
         let bridgeCtx = SendableBridgeContext(retained: retained, box: box)
@@ -216,9 +240,11 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
             self.handleBox = nil
         }
 
+        let closedProvider = currentProvider
         transportBoxUnmanaged?.release()
         transportBoxUnmanaged = nil
         currentProvider = nil
+        closedProvider?.onStreamClosed()
         currentConfig = nil
         currentGame = nil
 
@@ -276,8 +302,7 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
 
         let headerTarget = max(1.0, Double(currentConfig?.headerPrefetchBytes ?? 1))
         let computedProgress = min(1.0, Double(cTel.disk_cache_used_bytes) / headerTarget)
-        let appleTransport = currentProvider as? AppleURLSessionTransport
-        let networkHealth: VFSNetworkHealth = appleTransport?.currentNetworkHealth ?? .wifi
+        let networkHealth: VFSNetworkHealth = currentProvider?.currentNetworkHealth ?? .wifi
 
         return VFSTelemetrySnapshot(
             gameID: game.id,
@@ -294,7 +319,7 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
             appMemoryFootprintBytes: kp_get_process_memory_footprint(),
             networkHealth: networkHealth,
             headerPrefetchProgress: headerProgressOverride ?? computedProgress,
-            retryWaitStatus: appleTransport?.currentRetryWaitStatus
+            retryWaitStatus: currentProvider?.currentRetryWaitStatus
         )
     }
 
