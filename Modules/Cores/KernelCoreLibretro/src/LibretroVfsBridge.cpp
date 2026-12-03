@@ -351,7 +351,7 @@ int RETRO_CALLCONV vfs_rename(const char* old_path, const char* new_path) {
     return ec ? -1 : 0;
 }
 
-int RETRO_CALLCONV vfs_stat(const char* path, int32_t* size) {
+int RETRO_CALLCONV vfs_stat_64(const char* path, int64_t* size) {
     if (!path) return 0;
 
     if (starts_with_csvfs(path)) {
@@ -367,9 +367,7 @@ int RETRO_CALLCONV vfs_stat(const char* path, int32_t* size) {
         if (remote_size < 0) {
             return 0;
         }
-        if (size) {
-            *size = remote_size > INT32_MAX ? INT32_MAX : static_cast<int32_t>(remote_size);
-        }
+        if (size) *size = remote_size;
         return RETRO_VFS_STAT_IS_VALID;
     }
 
@@ -387,13 +385,23 @@ int RETRO_CALLCONV vfs_stat(const char* path, int32_t* size) {
     } else if (fs::is_regular_file(st)) {
         if (size) {
             const uintmax_t fsize = fs::file_size(p, ec);
-            *size = (!ec && fsize <= static_cast<uintmax_t>(INT32_MAX))
-                ? static_cast<int32_t>(fsize)
-                : INT32_MAX;
+            *size = (!ec && fsize <= static_cast<uintmax_t>(INT64_MAX))
+                ? static_cast<int64_t>(fsize)
+                : INT64_MAX;
         }
     } else {
         flags |= RETRO_VFS_STAT_IS_CHARACTER_SPECIAL;
         if (size) *size = 0;
+    }
+    return flags;
+}
+
+// v3 stat: same as stat_64 with the size clamped to 32 bits.
+int RETRO_CALLCONV vfs_stat(const char* path, int32_t* size) {
+    int64_t size64 = 0;
+    const int flags = vfs_stat_64(path, &size64);
+    if (size) {
+        *size = size64 > INT32_MAX ? INT32_MAX : static_cast<int32_t>(size64);
     }
     return flags;
 }
@@ -489,6 +497,7 @@ struct retro_vfs_interface g_vfs_interface = []() {
     iface.dirent_get_name = &vfs_dirent_get_name;
     iface.dirent_is_dir = &vfs_dirent_is_dir;
     iface.closedir = &vfs_closedir;
+    iface.stat_64 = &vfs_stat_64;
     return iface;
 }();
 

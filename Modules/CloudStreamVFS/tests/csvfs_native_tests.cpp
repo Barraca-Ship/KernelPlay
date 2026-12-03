@@ -557,8 +557,16 @@ bool test_libretro_vfs_bridge_v3() {
     kp_vfs_bridge_set_active_stream(&vtable);
 
     struct retro_vfs_interface_info too_new{};
-    too_new.required_interface_version = 4;
+    too_new.required_interface_version = 5;
     CHECK_TRUE(!kp_vfs_bridge_handle_get_interface(&too_new));
+
+    struct retro_vfs_interface_info v4_info{};
+    v4_info.required_interface_version = 4;
+    CHECK_TRUE(kp_vfs_bridge_handle_get_interface(&v4_info));
+    CHECK_TRUE(v4_info.iface != nullptr && v4_info.iface->stat_64 != nullptr);
+    int64_t stat64_size = 0;
+    CHECK_EQ(v4_info.iface->stat_64("csvfs://game.chd", &stat64_size), RETRO_VFS_STAT_IS_VALID);
+    CHECK_EQ(static_cast<uint64_t>(stat64_size), kVirtual16GBSize);
 
     struct retro_vfs_interface_info v3_info{};
     v3_info.required_interface_version = 3;

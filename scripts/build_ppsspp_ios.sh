@@ -33,8 +33,11 @@ PATCH_HASH="$(cat "$PATCH_DIR"/* "$ROOT_DIR/scripts/build_ppsspp_ios.sh" \
     "$ROOT_DIR/Modules/CoreAdapters/Cpp/CloudStreamReader.hpp" | shasum -a 256 | cut -c1-12)"
 MARKER="${PPSSPP_SHA}-${PATCH_HASH}:ios=17.0"
 
-FW_DIR="$OUT_DIR/${NAME}.framework"
 mkdir -p "$OUT_DIR" "$WORK_DIR"
+# Absolute paths: cmake resolves relative toolchain/source paths against the build dir.
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+WORK_DIR="$(cd "$WORK_DIR" && pwd)"
+FW_DIR="$OUT_DIR/${NAME}.framework"
 
 if [ -f "$FW_DIR/.kernel-core-sha" ] && [ "$(cat "$FW_DIR/.kernel-core-sha")" = "$MARKER" ] && [ -f "$FW_DIR/$NAME" ]; then
     echo "=== ${NAME}.framework cached ($MARKER) ==="
