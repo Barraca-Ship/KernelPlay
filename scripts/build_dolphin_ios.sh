@@ -134,8 +134,8 @@ patch(
 )
 patch(
     "Source/Core/Common/FileUtil.cpp",
-    "#else\n  {\n    const auto fs_path = StringToPath(path);",
-    "#else\n#ifdef IPHONEOS\n  if (kp_dolphin_cloud_is_virtual_path(path))\n  {\n    const int64_t sz = kp_dolphin_cloud_get_size(path);\n    m_status.type(fs::file_type::regular);\n    m_size = sz > 0 ? static_cast<u64>(sz) : 0;\n    m_exists = sz > 0;\n    return;\n  }\n#endif\n  {\n    const auto fs_path = StringToPath(path);",
+    "  else\n#endif\n  {\n    const auto fs_path = StringToPath(path);",
+    "  else\n#endif\n#ifdef IPHONEOS\n  if (kp_dolphin_cloud_is_virtual_path(path))\n  {\n    const int64_t sz = kp_dolphin_cloud_get_size(path);\n    m_status.type(fs::file_type::regular);\n    m_size = sz > 0 ? static_cast<u64>(sz) : 0;\n    m_exists = sz > 0;\n  }\n  else\n#endif\n  {\n    const auto fs_path = StringToPath(path);",
 )
 patch(
     "Source/Core/Common/FileUtil.cpp",
