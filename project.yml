@@ -126,6 +126,10 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/KernelPlay.app/KernelPlay"
         BUNDLE_LOADER: "$(TEST_HOST)"
         HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - $(PROJECT_DIR)/KernelPlay/Core/Bridges
           - $(PROJECT_DIR)/Modules/CloudStreamVFS/include
+          - $(PROJECT_DIR)/Modules/CoreAdapters/include
         SWIFT_INCLUDE_PATHS:
+          - "$(inherited)"
           - $(PROJECT_DIR)/Modules/CloudStreamVFS/include

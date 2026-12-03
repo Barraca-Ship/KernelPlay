@@ -172,7 +172,7 @@ jobs:
               echo "ERROR: $BIN is not arm64!" >&2
               exit 1
             fi
-            OTOOL_OUT="$(otool -L "$BIN")"
+            OTOOL_OUT="$(otool -L "$BIN" | tail -n +2)"
             echo "$OTOOL_OUT"
             if echo "$OTOOL_OUT" | grep -qE "(/opt/homebrew|/usr/local|/Users/)"; then
               echo "ERROR: $BIN contains non-portable host library paths!" >&2

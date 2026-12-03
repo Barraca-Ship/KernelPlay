@@ -706,4 +706,29 @@ final class CloudStreamVFSTests: XCTestCase {
         manager.handleVirtualInput(.pointerChanged(pressed: false, x: 1234, y: 16384))
         XCTAssertEqual(manager.readInputState(port: 0, device: 6, index: 0, id: 2), 0)
     }
+
+    func testDolphinRoutingNKitRejectionAndSubclassedDevices() {
+        XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .gamecube), "KernelCoreDolphin.framework")
+        XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .wii), "KernelCoreDolphin.framework")
+
+        XCTAssertTrue(ROMFormatValidator.validate(fileName: "Game.rvz", format: "rvz", for: .wii).isValid)
+        XCTAssertTrue(ROMFormatValidator.validate(fileName: "Game.wbfs", format: "wbfs", for: .wii).isValid)
+        XCTAssertTrue(ROMFormatValidator.validate(fileName: "Game.iso", format: "iso", for: .gamecube).isValid)
+        XCTAssertFalse(ROMFormatValidator.validate(fileName: "Game.nkit.iso", format: "iso", for: .gamecube).isValid)
+        XCTAssertFalse(ROMFormatValidator.validate(fileName: "Game.NKit.GCZ", format: "gcz", for: .wii).isValid)
+        // NKit naming only matters for Dolphin consoles.
+        XCTAssertTrue(ROMFormatValidator.validate(fileName: "Game.nkit.iso", format: "iso", for: .psp).isValid)
+
+        XCTAssertEqual(DolphinControllerLayout.defaultLayout(for: .wii), .wiimoteNunchuk)
+        XCTAssertEqual(DolphinControllerLayout.defaultLayout(for: .gamecube), .gameCube)
+        XCTAssertEqual(DolphinControllerLayout.choices(for: .gamecube), [.gameCube])
+        XCTAssertEqual(DolphinControllerLayout.wiimoteNunchuk.next(for: .wii), .classic)
+        XCTAssertEqual(DolphinControllerLayout.classic.wiiDeviceOptionValue, "classic")
+
+        // Dolphin queries subclassed joypads ((n << 8) | RETRO_DEVICE_JOYPAD) for Wiimote extensions.
+        let manager = ControllerInputManager()
+        manager.handleVirtualInput(.buttonChanged(.a, pressed: true, value: 1))
+        let classicDevice: UInt32 = (4 << 8) | 1
+        XCTAssertEqual(manager.readInputState(port: 0, device: classicDevice, index: 0, id: 8), 1)
+    }
 }
