@@ -1,10 +1,20 @@
 import CCloudStreamVFS
 import Foundation
 
+private struct SendableVFSHandle: @unchecked Sendable {
+    let raw: CSVFSHandle
+}
+
+private struct SendableBridgeContext: @unchecked Sendable {
+    let retained: Unmanaged<CTransportBridgeBox>
+    let box: CTransportBridgeBox
+}
+
 /// Swift `StreamVFSProtocol` implementation backed by the C++17 `CloudStreamVFS` engine (`csvfs_*` C ABI)
 /// and an injected `CloudRangeTransportProvider` (by default `AppleURLSessionTransport` using native HTTP/2/3).
 public actor NativeCloudStreamVFS: StreamVFSProtocol {
-    private var handle: CSVFSHandle?
+    private var handleBox: SendableVFSHandle?
+    private var handle: CSVFSHandle? { handleBox?.raw }
     private var transportBoxUnmanaged: Unmanaged<CTransportBridgeBox>?
     private var currentProvider: (any CloudRangeTransportProvider)?
     private var currentConfig: VFSConfiguration?
@@ -24,8 +34,8 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
 
     deinit {
         telemetryLoopTask?.cancel()
-        if let handle {
-            csvfs_close(handle)
+        if let rawHandle = handleBox?.raw {
+            csvfs_close(rawHandle)
         }
         transportBoxUnmanaged?.release()
     }
@@ -78,10 +88,11 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
         let provider = transportFactory(configuration.authCredential, configuration.maxRetryAttempts)
         let box = CTransportBridgeBox(provider: provider)
         let retained = Unmanaged.passRetained(box)
-        let cTransport = box.makeCTransport(unmanagedPointer: retained.toOpaque())
+        let bridgeCtx = SendableBridgeContext(retained: retained, box: box)
 
-        let result: (CSVFSHandle?, Int32) = await Task.detached(priority: .userInitiated) {
-            game.id.withCString { gameIDC in
+        let result: (SendableVFSHandle?, Int32) = await Task.detached(priority: .userInitiated) {
+            let cTransport = bridgeCtx.box.makeCTransport(unmanagedPointer: bridgeCtx.retained.toOpaque())
+            return game.id.withCString { gameIDC in
                 game.romUrl.absoluteString.withCString { urlC in
                     configuration.cacheRootDirectory.path.withCString { rootC in
                         var opts = CSOpenOptions(
@@ -99,24 +110,24 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
                         var transportCopy = cTransport
                         var err: Int32 = 0
                         let h = csvfs_open(&opts, &transportCopy, &err)
-                        return (h, err)
+                        return (h.map(SendableVFSHandle.init), err)
                     }
                 }
             }
         }.value
 
-        guard let openedHandle = result.0 else {
+        guard let openedBox = result.0 else {
             retained.release()
             throw Self.mapCError(result.1)
         }
 
-        self.handle = openedHandle
+        self.handleBox = openedBox
         self.transportBoxUnmanaged = retained
         self.currentProvider = provider
         self.currentConfig = configuration
         self.currentGame = game
 
-        let totalSize = csvfs_get_size(openedHandle)
+        let totalSize = csvfs_get_size(openedBox.raw)
         startTelemetryPolling()
 
         return VFSRemoteDescriptor(
@@ -128,31 +139,31 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
     }
 
     public func prefetchHeader(bytes: Int64) async throws {
-        guard let handle else { throw StreamVFSError.notOpened }
+        guard let handleBox else { throw StreamVFSError.notOpened }
         let target = UInt64(max(0, bytes))
         let status = await Task.detached(priority: .userInitiated) {
-            csvfs_prefetch_header(handle, target)
+            csvfs_prefetch_header(handleBox.raw, target)
         }.value
 
-        broadcastCurrentTelemetry(headerProgressOverride: status == CSVFS_OK ? 1.0 : nil)
-        if status != CSVFS_OK {
+        broadcastCurrentTelemetry(headerProgressOverride: status == Int32(CSVFS_OK) ? 1.0 : nil)
+        if status != Int32(CSVFS_OK) {
             throw Self.mapCError(status)
         }
     }
 
     public func read(offset: Int64, length: Int, into destination: VFSUnsafeBuffer) async throws -> Int {
-        guard let handle else { throw StreamVFSError.notOpened }
+        guard let handleBox else { throw StreamVFSError.notOpened }
         guard offset >= 0 && length >= 0 && length <= destination.capacity else {
             throw StreamVFSError.outOfBoundsRead(
                 offset: offset,
                 length: length,
-                fileSize: csvfs_get_size(handle)
+                fileSize: csvfs_get_size(handleBox.raw)
             )
         }
         if length == 0 { return 0 }
 
         let bytesRead = await Task.detached(priority: .userInitiated) {
-            csvfs_read(handle, UInt64(offset), destination.baseAddress, length)
+            csvfs_read(handleBox.raw, UInt64(offset), destination.baseAddress, length)
         }.value
 
         if bytesRead < 0 {
@@ -162,13 +173,12 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
     }
 
     public func readData(offset: Int64, length: Int) async throws -> Data {
-        var buffer = Data(count: max(0, length))
-        let bytesRead = try await buffer.withUnsafeMutableBytes { raw -> Int in
-            guard let base = raw.baseAddress else { return 0 }
-            let slice = VFSUnsafeBuffer(baseAddress: base, capacity: raw.count)
-            return try await read(offset: offset, length: length, into: slice)
-        }
-        return buffer.prefix(bytesRead)
+        guard length > 0 else { return Data() }
+        let rawPtr = UnsafeMutableRawPointer.allocate(byteCount: length, alignment: 8)
+        defer { rawPtr.deallocate() }
+        let slice = VFSUnsafeBuffer(baseAddress: rawPtr, capacity: length)
+        let bytesRead = try await read(offset: offset, length: length, into: slice)
+        return Data(bytes: rawPtr, count: bytesRead)
     }
 
     /// Exposes the underlying `CSVFSHandle` for Phase 3/4 C++ & C# core adapters.
@@ -186,11 +196,11 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
         telemetryLoopTask?.cancel()
         telemetryLoopTask = nil
 
-        if let handle {
+        if let handleBox {
             await Task.detached(priority: .userInitiated) {
-                csvfs_close(handle)
+                csvfs_close(handleBox.raw)
             }.value
-            self.handle = nil
+            self.handleBox = nil
         }
 
         transportBoxUnmanaged?.release()
@@ -283,7 +293,7 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
     }
 
     private static func mapCError(_ code: Int32) -> StreamVFSError {
-        switch code {
+        switch Int(code) {
         case CSVFS_ERR_RANGE_UNSUPPORTED:
             return .rangeRequestsUnsupported(statusCode: 200)
         case CSVFS_ERR_AUTH:

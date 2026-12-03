@@ -3,6 +3,10 @@ import Foundation
 import XCTest
 @testable import KernelPlay
 
+private struct SendableTestHandle: @unchecked Sendable {
+    let raw: CSVFSHandle
+}
+
 final class CloudStreamVFSTests: XCTestCase {
     /// Set to `true` manually when running a full 3 GB / 4 MB physical disk stress test on macOS/iPhone.
     static let enableHeavy3GBStressTest = false
@@ -148,7 +152,7 @@ final class CloudStreamVFSTests: XCTestCase {
         defer { closeTestVFS(handle, box) }
 
         // Warm pinned header (blocks 0..3)
-        XCTAssertEqual(csvfs_prefetch_header(handle, pinnedHeader), CSVFS_OK)
+        XCTAssertEqual(csvfs_prefetch_header(handle, pinnedHeader), Int32(CSVFS_OK))
         let httpAfterHeader = transport.rangeRequestCount
         XCTAssertEqual(httpAfterHeader, 4)
 
@@ -158,7 +162,7 @@ final class CloudStreamVFSTests: XCTestCase {
         }
 
         var telemetry = CSTelemetry()
-        XCTAssertEqual(csvfs_get_telemetry(handle, &telemetry), CSVFS_OK)
+        XCTAssertEqual(csvfs_get_telemetry(handle, &telemetry), Int32(CSVFS_OK))
         XCTAssertLessThanOrEqual(telemetry.disk_cache_used_bytes, diskLimit)
         XCTAssertGreaterThanOrEqual(telemetry.evicted_block_count, 8)
         XCTAssertLessThan(telemetry.lru_index_ram_bytes, 2 * 1024 * 1024)
@@ -200,13 +204,14 @@ final class CloudStreamVFSTests: XCTestCase {
         let queue = DispatchQueue(label: "test.dedup.concurrent", attributes: .concurrent)
         let resultsLock = NSLock()
         var failures: [String] = []
+        let sendableHandle = SendableTestHandle(raw: handle)
 
         for threadID in 0..<8 {
             group.enter()
             queue.async {
                 var buf = [UInt8](repeating: 0, count: readLen)
                 let bytesRead = buf.withUnsafeMutableBytes { raw in
-                    csvfs_read(handle, targetOffset, raw.baseAddress, readLen)
+                    csvfs_read(sendableHandle.raw, targetOffset, raw.baseAddress, readLen)
                 }
                 if bytesRead != Int64(readLen) {
                     resultsLock.lock()
@@ -313,13 +318,14 @@ final class CloudStreamVFSTests: XCTestCase {
 
         let group = DispatchGroup()
         let queue = DispatchQueue(label: "test.ram.ceiling", attributes: .concurrent)
+        let sendableHandle = SendableTestHandle(raw: handle)
 
         for blockIdx: UInt64 in 10..<15 {
             group.enter()
             queue.async {
                 var buf = [UInt8](repeating: 0, count: 1024)
                 _ = buf.withUnsafeMutableBytes { raw in
-                    csvfs_read(handle, blockIdx * UInt64(blockSize), raw.baseAddress, 1024)
+                    csvfs_read(sendableHandle.raw, blockIdx * UInt64(blockSize), raw.baseAddress, 1024)
                 }
                 group.leave()
             }
@@ -329,7 +335,7 @@ final class CloudStreamVFSTests: XCTestCase {
         XCTAssertLessThanOrEqual(transport.peakConcurrentRangeCalls, 2)
 
         var telemetry = CSTelemetry()
-        XCTAssertEqual(csvfs_get_telemetry(handle, &telemetry), CSVFS_OK)
+        XCTAssertEqual(csvfs_get_telemetry(handle, &telemetry), Int32(CSVFS_OK))
         XCTAssertEqual(telemetry.ram_buffer_limit_bytes, UInt64(ramLimit))
         XCTAssertEqual(telemetry.ram_buffer_used_bytes, 0, "RAM transfer buffer must return to 0 after pwrite")
         XCTAssertLessThan(telemetry.lru_index_ram_bytes, 2 * 1024 * 1024)
@@ -391,7 +397,7 @@ final class CloudStreamVFSTests: XCTestCase {
         let status = tempCacheRoot.path.withCString { rootC in
             csvfs_purge_cache(rootC, nil)
         }
-        XCTAssertEqual(status, CSVFS_OK)
+        XCTAssertEqual(status, Int32(CSVFS_OK))
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempCacheRoot.path))
     }
 

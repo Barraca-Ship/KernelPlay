@@ -139,13 +139,12 @@ public actor MockStreamVFS: StreamVFSProtocol {
     }
 
     public func readData(offset: Int64, length: Int) async throws -> Data {
-        var data = Data(count: max(0, length))
-        let bytesRead = try await data.withUnsafeMutableBytes { rawBuffer -> Int in
-            guard let baseAddress = rawBuffer.baseAddress else { return 0 }
-            let slice = VFSUnsafeBuffer(baseAddress: baseAddress, capacity: rawBuffer.count)
-            return try await read(offset: offset, length: length, into: slice)
-        }
-        return data.prefix(bytesRead)
+        guard length > 0 else { return Data() }
+        let rawPtr = UnsafeMutableRawPointer.allocate(byteCount: length, alignment: 8)
+        defer { rawPtr.deallocate() }
+        let slice = VFSUnsafeBuffer(baseAddress: rawPtr, capacity: length)
+        let bytesRead = try await read(offset: offset, length: length, into: slice)
+        return Data(bytes: rawPtr, count: bytesRead)
     }
 
     public func closeAndPurge(gameID: String) async {
