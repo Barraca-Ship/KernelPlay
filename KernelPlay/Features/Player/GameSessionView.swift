@@ -42,10 +42,16 @@ public struct GameSessionView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
+            if coreLifecycleManager.activeCore is LibretroCoreAdapter {
+                activeRenderSurface
+                    .opacity(isHeaderReady ? 1 : 0)
+                    .allowsHitTesting(isHeaderReady)
+            } else if isHeaderReady {
+                activeRenderSurface
+            }
+
             if !isHeaderReady {
                 headerPrefetchView
-            } else {
-                activeRenderSurface
             }
 
             if showPauseOverlay {
@@ -241,8 +247,12 @@ public struct GameSessionView: View {
         if let libretroAdapter = coreLifecycleManager.activeCore as? LibretroCoreAdapter {
             MetalVideoSurfaceView(
                 renderer: libretroAdapter.renderer,
+                usesDirectMetalSurface: libretroAdapter.usesDirectMetalSurface,
                 // Wii: touch drives the Wiimote IR pointer (dolphin_ir_mode = 2, RETRO_DEVICE_POINTER).
                 pointerInputEnabled: game.console == .nds || game.console == .threeDS || game.console == .wii,
+                onLayerAttached: { layer in
+                    try? libretroAdapter.attachRenderLayer(layer)
+                },
                 onPointerEvent: { event in
                     libretroAdapter.sendInput(event)
                 }

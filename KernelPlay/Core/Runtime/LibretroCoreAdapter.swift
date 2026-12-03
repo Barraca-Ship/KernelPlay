@@ -78,6 +78,10 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         stateLock.unlock()
     }
 
+    public var usesDirectMetalSurface: Bool {
+        capabilities.spec.id == .gamecube || capabilities.spec.id == .wii
+    }
+
     @MainActor
     public func attachRenderLayer(_ metalLayer: CAMetalLayer) throws {
         stateLock.lock()
@@ -85,13 +89,25 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         let existingVTable = coreVTableBox?.vtable
         stateLock.unlock()
 
-        renderer.attach(layer: metalLayer)
+        if !usesDirectMetalSurface {
+            renderer.attach(layer: metalLayer)
+        }
         if let existingVTable, let instance = existingVTable.instance, let attachFn = existingVTable.attach_metal_layer {
             _ = attachFn(instance, Unmanaged.passUnretained(metalLayer).toOpaque())
         }
     }
 
     public func start() async throws {
+        if usesDirectMetalSurface {
+            for _ in 0..<25 {
+                stateLock.lock()
+                let hasLayer = attachedMetalLayer != nil
+                stateLock.unlock()
+                if hasLayer { break }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
         stateLock.lock()
         let launchContext = self.context
         let metalLayerPtr: UnsafeMutableRawPointer? = attachedMetalLayer.map {
@@ -231,7 +247,9 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         self.coreVTableBox = createdBox
         stateLock.unlock()
 
-        renderer.setPaused(false)
+        if !usesDirectMetalSurface {
+            renderer.setPaused(false)
+        }
         audioOutput.start()
 
         let startCode: Int32 = await Task.detached(priority: .userInitiated) {
@@ -252,10 +270,10 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             stateLock.lock()
             self.coreVTableBox = nil
             stateLock.unlock()
-            setState(.failed("Error al iniciar la ROM en libretro (código \(startCode))."))
+            setState(.failed("Error al iniciar la ROM en el núcleo (código \(startCode))."))
             throw EmulatorCoreError.dynamicFrameworkLoadFailed(
                 framework: Self.subCoreFrameworkName(for: launchContext.game.console),
-                reason: "retro_load_game falló (código \(startCode)). Verifica formato de ROM o BIOS."
+                reason: "El núcleo no pudo iniciar la ROM (código \(startCode)). Verifica formato de ROM o archivos del sistema."
             )
         }
 
@@ -375,6 +393,7 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
     }
 
     public func setVideoFilterNearest(_ nearest: Bool) {
+        guard !usesDirectMetalSurface else { return }
         renderer.setNearestFilter(nearest)
     }
 
@@ -415,7 +434,7 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             fps: fps,
             frameTimeMs: frameTime,
             cpuLoadPercent: 0,
-            jitActive: false
+            jitActive: kp_is_jit_enabled()
         )
     }
 
@@ -477,7 +496,7 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
     /// fonts, GC/Wii data tables) and its user dir as `<saves>/User` (memory cards, Wii NAND
     /// saves, config). The Sys tree ships inside KernelCoreDolphin.framework/dolphin-emu and is
     /// copied once per asset version; no IPL/firmware is bundled.
-    private static let dolphinAssetsVersion = "ef51acdf9160"
+    private static let dolphinAssetsVersion = "7cac54161659"
 
     private static func installDolphinAssetsIfNeeded(into systemDir: URL) {
         let fm = FileManager.default

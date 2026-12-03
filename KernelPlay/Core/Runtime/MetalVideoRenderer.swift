@@ -71,6 +71,7 @@ public final class MetalRenderContainerView: UIView {
     public weak var renderer: MetalVideoRenderer?
     public var pointerInputEnabled: Bool = false
     public var onPointerEvent: ((ControllerInputEvent) -> Void)?
+    public var onLayerAttached: (@MainActor (CAMetalLayer) -> Void)?
     private var activeTouchID: ObjectIdentifier?
     private var lastPointerX: Int16 = 0
     private var lastPointerY: Int16 = 0
@@ -107,6 +108,7 @@ public final class MetalRenderContainerView: UIView {
             metalLayer.drawableSize = nextSize
         }
         renderer?.attach(layer: metalLayer)
+        onLayerAttached?(metalLayer)
     }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -166,33 +168,47 @@ public final class MetalRenderContainerView: UIView {
 
 public struct MetalVideoSurfaceView: UIViewRepresentable {
     public let renderer: MetalVideoRenderer
+    public var usesDirectMetalSurface: Bool
     public var pointerInputEnabled: Bool
+    public var onLayerAttached: (@MainActor (CAMetalLayer) -> Void)?
     public var onPointerEvent: ((ControllerInputEvent) -> Void)?
 
     public init(
         renderer: MetalVideoRenderer,
+        usesDirectMetalSurface: Bool = false,
         pointerInputEnabled: Bool = false,
+        onLayerAttached: (@MainActor (CAMetalLayer) -> Void)? = nil,
         onPointerEvent: ((ControllerInputEvent) -> Void)? = nil
     ) {
         self.renderer = renderer
+        self.usesDirectMetalSurface = usesDirectMetalSurface
         self.pointerInputEnabled = pointerInputEnabled
+        self.onLayerAttached = onLayerAttached
         self.onPointerEvent = onPointerEvent
     }
 
     public func makeUIView(context: Context) -> MetalRenderContainerView {
         let view = MetalRenderContainerView(frame: .zero)
-        view.renderer = renderer
+        view.renderer = usesDirectMetalSurface ? nil : renderer
         view.pointerInputEnabled = pointerInputEnabled
+        view.onLayerAttached = onLayerAttached
         view.onPointerEvent = onPointerEvent
-        renderer.attach(layer: view.metalLayer)
+        if !usesDirectMetalSurface {
+            renderer.attach(layer: view.metalLayer)
+        }
+        onLayerAttached?(view.metalLayer)
         return view
     }
 
     public func updateUIView(_ uiView: MetalRenderContainerView, context: Context) {
-        uiView.renderer = renderer
+        uiView.renderer = usesDirectMetalSurface ? nil : renderer
         uiView.pointerInputEnabled = pointerInputEnabled
+        uiView.onLayerAttached = onLayerAttached
         uiView.onPointerEvent = onPointerEvent
-        renderer.attach(layer: uiView.metalLayer)
+        if !usesDirectMetalSurface {
+            renderer.attach(layer: uiView.metalLayer)
+        }
+        onLayerAttached?(uiView.metalLayer)
     }
 }
 

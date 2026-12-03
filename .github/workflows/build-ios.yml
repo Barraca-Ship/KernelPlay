@@ -115,6 +115,15 @@ jobs:
       - name: Build & Verify KernelCoreAzahar (Azahar 2127.1 libretro, Vulkan/MoltenVK)
         run: bash scripts/build_azahar_ios.sh build/Cores/iphoneos build/CoreSources
 
+      - name: Cache KernelCoreDolphin (arm64)
+        uses: actions/cache@v4
+        with:
+          path: build/Cores/iphoneos/KernelCoreDolphin.framework
+          key: ios-arm64-v1-KernelCoreDolphin-7cac54161659-${{ hashFiles('scripts/build_dolphin_ios.sh', 'Modules/Cores/KernelCoreDolphin/**', 'Modules/CloudStreamVFS/include/cloud_stream_vfs.h', 'Modules/CoreAdapters/include/kernel_core_abi.h', 'Modules/CoreAdapters/Cpp/CloudStreamReader.hpp') }}
+
+      - name: Build & Verify KernelCoreDolphin (OatmealDome/dolphin-ios, CloudBlobReader + Vulkan)
+        run: bash scripts/build_dolphin_ios.sh build/Cores/iphoneos build/CoreSources
+
       - name: Select Available iPhone Simulator
         id: sim
         run: |
@@ -169,11 +178,12 @@ jobs:
           cp -R build/Cores/iphoneos/CoreMelonDS.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/KernelCorePPSSPP.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/KernelCoreAzahar.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/KernelCoreDolphin.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/MoltenVK/MoltenVK.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           rm -f build/ipa_stage/Payload/KernelPlay.app/Frameworks/*.framework/.kernel-core-sha
 
           echo "=== Verifying Embedded arm64 Frameworks in KernelPlay.app/Frameworks ==="
-          for fw in KernelCoreLibretro CoreMGBA CorePCSXReARMed CoreSnes9x CoreMelonDS KernelCorePPSSPP KernelCoreAzahar MoltenVK; do
+          for fw in KernelCoreLibretro CoreMGBA CorePCSXReARMed CoreSnes9x CoreMelonDS KernelCorePPSSPP KernelCoreAzahar KernelCoreDolphin MoltenVK; do
             BIN="build/ipa_stage/Payload/KernelPlay.app/Frameworks/${fw}.framework/${fw}"
             test -f "$BIN"
             LIPO_OUT="$(lipo -info "$BIN")"

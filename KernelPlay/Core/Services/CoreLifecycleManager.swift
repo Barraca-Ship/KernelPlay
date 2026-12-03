@@ -67,7 +67,7 @@ public final class CoreLifecycleManager {
             }
             activeDlopenHandle = handle
 
-            if spec.frameworkName == "KernelCoreLibretro.framework" {
+            if spec.frameworkName == "KernelCoreLibretro.framework" || spec.frameworkName == "KernelCoreDolphin.framework" {
                 guard let sym = dlsym(handle, "kp_create_emulator_core") else {
                     dlclose(handle)
                     activeDlopenHandle = nil
@@ -87,10 +87,10 @@ public final class CoreLifecycleManager {
             if !spec.canUnloadCleanly {
                 nonUnloadableResidentFrameworks.insert(spec.frameworkName)
             }
-        } else if spec.frameworkName == "KernelCoreLibretro.framework" {
+        } else if spec.frameworkName == "KernelCoreLibretro.framework" || spec.frameworkName == "KernelCoreDolphin.framework" {
             throw EmulatorCoreError.dynamicFrameworkLoadFailed(
                 framework: spec.frameworkName,
-                reason: "Framework KernelCoreLibretro no encontrado en Frameworks."
+                reason: "Framework \(spec.frameworkName) no encontrado en Frameworks."
             )
         } else if !spec.canUnloadCleanly {
             // Track non-unloadable simulation state in Phase 1–2 as well so UI advisories are testable.
