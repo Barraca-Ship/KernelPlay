@@ -126,6 +126,16 @@ public final class MultiTouchGamepadView: UIView {
             addButton(.l2, label: "L2", center: CGPoint(x: leftPad + 110, y: shoulderY), size: CGSize(width: 64, height: 32), circular: false)
             addButton(.r1, label: "R1", center: CGPoint(x: bounds.width - rightPad - 34, y: shoulderY), size: CGSize(width: 68, height: 32), circular: false)
             addButton(.r2, label: "R2", center: CGPoint(x: bounds.width - rightPad - 110, y: shoulderY), size: CGSize(width: 64, height: 32), circular: false)
+        } else if console == .snes || console == .nds {
+            let offset: CGFloat = 40
+            addButton(.x, label: "X", center: CGPoint(x: rightCenterX, y: rightCenterY - offset), size: CGSize(width: faceSize, height: faceSize), circular: true)
+            addButton(.b, label: "B", center: CGPoint(x: rightCenterX, y: rightCenterY + offset), size: CGSize(width: faceSize, height: faceSize), circular: true)
+            addButton(.y, label: "Y", center: CGPoint(x: rightCenterX - offset, y: rightCenterY), size: CGSize(width: faceSize, height: faceSize), circular: true)
+            addButton(.a, label: "A", center: CGPoint(x: rightCenterX + offset, y: rightCenterY), size: CGSize(width: faceSize, height: faceSize), circular: true)
+
+            let shoulderY = max(topSafe + 24, dpadRect.minY - 52)
+            addButton(.l1, label: "L", center: CGPoint(x: leftPad + 42, y: shoulderY), size: CGSize(width: 78, height: 32), circular: false)
+            addButton(.r1, label: "R", center: CGPoint(x: bounds.width - rightPad - 42, y: shoulderY), size: CGSize(width: 78, height: 32), circular: false)
         } else {
             // GBA / Classic 2-button diagonal posture
             addButton(.b, label: "B", center: CGPoint(x: rightCenterX - 30, y: rightCenterY + 14), size: CGSize(width: 56, height: 56), circular: true)

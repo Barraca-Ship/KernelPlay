@@ -2,9 +2,10 @@ import Foundation
 import Observation
 import Security
 
-/// Lightweight Keychain helper for storing catalog source credentials (Bearer tokens / WebDAV passwords).
+/// Lightweight Keychain helper for storing catalog source credentials (Bearer tokens / Cookies / WebDAV passwords / SteamGridDB API key).
 public enum SourceCredentialStore {
     private static let service = "com.kernelplay.catalog-credentials"
+    public static let steamGridDBKeyAccount = "steamgriddb-api-key"
 
     public static func saveSecret(_ secret: String, for sourceID: String) {
         let data = Data(secret.utf8)
@@ -42,6 +43,19 @@ public enum SourceCredentialStore {
         ]
         SecItemDelete(query as CFDictionary)
     }
+
+    public static func saveSteamGridDBKey(_ key: String) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            deleteSecret(for: steamGridDBKeyAccount)
+        } else {
+            saveSecret(trimmed, for: steamGridDBKeyAccount)
+        }
+    }
+
+    public static func loadSteamGridDBKey() -> String? {
+        loadSecret(for: steamGridDBKeyAccount)
+    }
 }
 
 @MainActor
@@ -56,14 +70,17 @@ public final class CatalogService {
     public private(set) var lastSyncError: String?
     public private(set) var lastPlayedTimestamps: [String: Date] = [:]
     private var gameCredentials: [String: StreamAuthCredential] = [:]
+    private var gameSourceProfiles: [String: StreamSourceProfile] = [:]
 
     private let sourcesURL: URL
     private let historyURL: URL
+    private let catalogCacheGamesURL: URL
 
     private init() {
         StorageLayout.ensurePersistentDirectoriesExist()
         self.sourcesURL = StorageLayout.appDataDirectory.appendingPathComponent("catalog_sources.json")
         self.historyURL = StorageLayout.appDataDirectory.appendingPathComponent("play_history.json")
+        self.catalogCacheGamesURL = StorageLayout.catalogCacheDirectory.appendingPathComponent("catalog_games.json")
         loadPersistedState()
         loadInitialCatalog()
         if sources.contains(where: \.isEnabled) {
@@ -73,6 +90,24 @@ public final class CatalogService {
 
     public func authCredential(for gameID: String) -> StreamAuthCredential {
         gameCredentials[gameID] ?? .none
+    }
+
+    public func authCredential(for game: Game) -> StreamAuthCredential {
+        let existing = authCredential(for: game.id)
+        if existing != .none { return existing }
+        if game.id.hasPrefix("teldrive-"),
+           let telSource = sources.first(where: { $0.isEnabled && $0.sourceKind == .teldrive }) {
+            let secret = SourceCredentialStore.loadSecret(for: telSource.id)
+            return Self.makeCredential(authType: telSource.authType, secret: secret)
+        }
+        return .none
+    }
+
+    public func sourceProfile(for game: Game) -> StreamSourceProfile {
+        if let profile = gameSourceProfiles[game.id] {
+            return profile
+        }
+        return game.id.hasPrefix("teldrive-") ? .teldrive : .standard
     }
 
     public var heroGames: [Game] {
@@ -108,6 +143,16 @@ public final class CatalogService {
     }
 
     public func loadInitialCatalog() {
+        if sources.contains(where: \.isEnabled),
+           let cachedData = try? Data(contentsOf: catalogCacheGamesURL),
+           let cachedGames = try? JSONDecoder().decode([Game].self, from: cachedData),
+           !cachedGames.isEmpty {
+            self.games = cachedGames
+            self.validationSummary = CatalogValidationSummary.inspect(cachedGames)
+            seedInitialPlayHistoryIfNeeded()
+            return
+        }
+
         if let bundleURL = Bundle.main.url(forResource: "SampleCatalog", withExtension: "json"),
            let data = try? Data(contentsOf: bundleURL),
            let manifest = try? JSONDecoder().decode(CatalogManifest.self, from: data) {
@@ -126,7 +171,9 @@ public final class CatalogService {
     public func addRemoteSource(name: String, manifestURL: URL, authType: SourceAuthType, secret: String?) async {
         let source = CatalogSource(
             name: name.isEmpty ? (manifestURL.host ?? "Fuente JSON") : name,
+            sourceKind: .jsonManifest,
             manifestURL: manifestURL,
+            rootPath: "/",
             authType: authType
         )
         if let secret, !secret.isEmpty {
@@ -135,6 +182,45 @@ public final class CatalogService {
         sources.append(source)
         persistSources()
         await syncRemoteSources()
+    }
+
+    public func addTeldriveSource(
+        name: String,
+        baseURL: URL,
+        rootPath: String,
+        authType: SourceAuthType,
+        secret: String?
+    ) async {
+        let source = CatalogSource(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Teldrive (\(baseURL.host ?? "Telegram"))"
+                : name.trimmingCharacters(in: .whitespacesAndNewlines),
+            sourceKind: .teldrive,
+            manifestURL: baseURL,
+            rootPath: rootPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : rootPath,
+            authType: authType
+        )
+        if let secret, !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            SourceCredentialStore.saveSecret(secret.trimmingCharacters(in: .whitespacesAndNewlines), for: source.id)
+        }
+        sources.append(source)
+        persistSources()
+        await syncRemoteSources()
+    }
+
+    public func testTeldriveConnection(
+        baseURL: URL,
+        rootPath: String,
+        authType: SourceAuthType,
+        secret: String?
+    ) async throws -> TeldriveSyncResult {
+        let provider = TeldriveCatalogProvider()
+        return try await provider.syncCatalog(
+            baseURL: baseURL,
+            rootPath: rootPath,
+            authType: authType,
+            secret: secret
+        )
     }
 
     public func removeSource(_ source: CatalogSource) {
@@ -155,6 +241,7 @@ public final class CatalogService {
         let activeSources = sources.filter(\.isEnabled)
         guard !activeSources.isEmpty else {
             gameCredentials.removeAll()
+            gameSourceProfiles.removeAll()
             lastSyncError = nil
             loadInitialCatalog()
             return
@@ -166,6 +253,7 @@ public final class CatalogService {
 
         var aggregatedGames: [Game] = []
         var newCredentials: [String: StreamAuthCredential] = [:]
+        var newProfiles: [String: StreamSourceProfile] = [:]
         var updatedSources = sources
 
         for index in updatedSources.indices {
@@ -173,43 +261,53 @@ public final class CatalogService {
             guard source.isEnabled else { continue }
 
             do {
-                var request = URLRequest(url: source.manifestURL)
-                request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-                request.timeoutInterval = 12
                 let secret = SourceCredentialStore.loadSecret(for: source.id)
-                var credential: StreamAuthCredential = .none
-                if let secret, !secret.isEmpty {
-                    switch source.authType {
-                    case .bearer:
-                        request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
-                        credential = .bearer(token: secret)
-                    case .basic:
-                        let encoded = Data(secret.utf8).base64EncodedString()
-                        request.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
-                        let parts = secret.split(separator: ":", maxSplits: 1)
-                        if parts.count == 2 {
-                            credential = .basic(username: String(parts[0]), password: String(parts[1]))
-                        }
-                    case .none, .awsSigV4:
-                        break
+                let credential = Self.makeCredential(authType: source.authType, secret: secret)
+
+                switch source.sourceKind {
+                case .teldrive:
+                    let provider = TeldriveCatalogProvider()
+                    let result = try await provider.syncCatalog(
+                        baseURL: source.manifestURL,
+                        rootPath: source.rootPath,
+                        authType: source.authType,
+                        secret: secret
+                    )
+                    source.lastSyncedAt = .now
+                    source.lastGameCount = result.games.count
+                    source.lastRejectedFormatCount = result.rejectedFiles.count
+                    source.lastFoldersScanned = result.foldersScanned
+                    updatedSources[index] = source
+                    for g in result.games {
+                        newCredentials[g.id] = credential
+                        newProfiles[g.id] = .teldrive
                     }
-                }
+                    aggregatedGames.append(contentsOf: result.games)
 
-                let (data, response) = try await URLSession.shared.data(for: request)
-                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    throw URLError(.badServerResponse)
-                }
+                case .jsonManifest:
+                    var request = URLRequest(url: source.manifestURL)
+                    request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                    request.timeoutInterval = 12
+                    TeldriveCatalogProvider.applyAuthHeaders(to: &request, authType: source.authType, secret: secret)
 
-                let manifest = try JSONDecoder().decode(CatalogManifest.self, from: data)
-                let summary = CatalogValidationSummary.inspect(manifest.games)
-                source.lastSyncedAt = .now
-                source.lastGameCount = manifest.games.count
-                source.lastRejectedFormatCount = summary.rejectedGames.count
-                updatedSources[index] = source
-                for g in manifest.games {
-                    newCredentials[g.id] = credential
+                    let (data, response) = try await URLSession.shared.data(for: request)
+                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        throw URLError(.badServerResponse)
+                    }
+
+                    let manifest = try JSONDecoder().decode(CatalogManifest.self, from: data)
+                    let summary = CatalogValidationSummary.inspect(manifest.games)
+                    source.lastSyncedAt = .now
+                    source.lastGameCount = manifest.games.count
+                    source.lastRejectedFormatCount = summary.rejectedGames.count
+                    source.lastFoldersScanned = 1
+                    updatedSources[index] = source
+                    for g in manifest.games {
+                        newCredentials[g.id] = credential
+                        newProfiles[g.id] = .standard
+                    }
+                    aggregatedGames.append(contentsOf: manifest.games)
                 }
-                aggregatedGames.append(contentsOf: manifest.games)
             } catch {
                 lastSyncError = "No se pudo sincronizar \(source.name): \(error.localizedDescription)"
             }
@@ -221,9 +319,42 @@ public final class CatalogService {
         if !aggregatedGames.isEmpty {
             var seen = Set<String>()
             let deduplicated = aggregatedGames.filter { seen.insert($0.id).inserted }
+            let resolved = await ArtworkMetadataResolver.shared.resolveMetadata(
+                for: deduplicated,
+                steamGridDBApiKey: SourceCredentialStore.loadSteamGridDBKey()
+            )
             gameCredentials = newCredentials
-            games = deduplicated
-            validationSummary = CatalogValidationSummary.inspect(deduplicated)
+            gameSourceProfiles = newProfiles
+            games = resolved
+            validationSummary = CatalogValidationSummary.inspect(resolved)
+            persistCatalogCache(resolved)
+        }
+    }
+
+    private func persistCatalogCache(_ games: [Game]) {
+        if let data = try? JSONEncoder().encode(games) {
+            try? data.write(to: catalogCacheGamesURL, options: .atomic)
+        }
+    }
+
+    private static func makeCredential(authType: SourceAuthType, secret: String?) -> StreamAuthCredential {
+        guard let secret, !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .none
+        }
+        let clean = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch authType {
+        case .bearer:
+            return .bearer(token: clean)
+        case .cookie:
+            return .cookie(value: clean)
+        case .basic:
+            let parts = clean.split(separator: ":", maxSplits: 1)
+            if parts.count == 2 {
+                return .basic(username: String(parts[0]), password: String(parts[1]))
+            }
+            return .none
+        case .none, .awsSigV4:
+            return .none
         }
     }
 

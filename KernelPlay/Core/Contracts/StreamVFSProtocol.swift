@@ -5,6 +5,7 @@ import Foundation
 public enum SourceAuthType: String, Codable, CaseIterable, Identifiable, Sendable {
     case none
     case bearer
+    case cookie
     case basic
     case awsSigV4 = "aws_sigv4"
 
@@ -13,7 +14,8 @@ public enum SourceAuthType: String, Codable, CaseIterable, Identifiable, Sendabl
     public var displayName: String {
         switch self {
         case .none: return "Sin autenticación (HTTPS directo)"
-        case .bearer: return "Bearer Token"
+        case .bearer: return "Bearer JWT / Token"
+        case .cookie: return "Cookie (access_token / teldrive_access)"
         case .basic: return "Basic Auth (WebDAV)"
         case .awsSigV4: return "AWS SigV4 (S3 / Cloudflare R2)"
         }
@@ -23,8 +25,14 @@ public enum SourceAuthType: String, Codable, CaseIterable, Identifiable, Sendabl
 public enum StreamAuthCredential: Equatable, Sendable {
     case none
     case bearer(token: String)
+    case cookie(value: String)
     case basic(username: String, password: String)
     case awsSigV4(accessKey: String, secretKey: String, region: String, service: String)
+}
+
+public enum StreamSourceProfile: String, Codable, Equatable, Sendable {
+    case standard
+    case teldrive
 }
 
 public struct VFSConfiguration: Equatable, Sendable {
@@ -36,13 +44,14 @@ public struct VFSConfiguration: Equatable, Sendable {
     public let pinnedHeaderBytes: Int64
     /// Strict RAM ceiling for concurrent HTTP Range transfer buffers (12 MB Switch/6GB, 24 MB mid-tier, max 32 MB).
     public let maxRAMDownloadBufferBytes: Int
-    /// Concurrency limit enforced alongside `maxRAMDownloadBufferBytes` (2–3 blocks max).
+    /// Concurrency limit enforced alongside `maxRAMDownloadBufferBytes` (2–3 blocks max, 2 for Teldrive).
     public let maxConcurrentDownloads: Int
     /// Sequential read-ahead blocks queued at lower priority after each sequential cache miss.
     public let readAheadBlockCount: Int
     /// Initial header warm-up range fetched before entering the Metal/SDL2 render surface.
     public let headerPrefetchBytes: Int64
     public let authCredential: StreamAuthCredential
+    public let sourceProfile: StreamSourceProfile
     public let maxRetryAttempts: Int
 
     public static let defaultRAMDownloadBufferCap = 32 * 1024 * 1024
@@ -60,6 +69,7 @@ public struct VFSConfiguration: Equatable, Sendable {
         readAheadBlockCount: Int = 2,
         headerPrefetchBytes: Int64 = 32 * 1024 * 1024,
         authCredential: StreamAuthCredential = .none,
+        sourceProfile: StreamSourceProfile = .standard,
         maxRetryAttempts: Int = 5
     ) {
         self.cacheRootDirectory = cacheRootDirectory
@@ -69,11 +79,16 @@ public struct VFSConfiguration: Equatable, Sendable {
         self.pinnedHeaderBytes = min(max(0, pinnedHeaderBytes), 64 * 1024 * 1024)
         let boundedRAM = min(max(safeBlock, maxRAMDownloadBufferBytes), Self.defaultRAMDownloadBufferCap)
         self.maxRAMDownloadBufferBytes = boundedRAM
-        self.maxConcurrentDownloads = min(max(1, maxConcurrentDownloads), max(1, boundedRAM / safeBlock))
-        self.readAheadBlockCount = max(0, readAheadBlockCount)
+        self.sourceProfile = sourceProfile
+        let ramBoundConc = max(1, boundedRAM / safeBlock)
+        let requestedConc = sourceProfile == .teldrive ? min(2, maxConcurrentDownloads) : maxConcurrentDownloads
+        self.maxConcurrentDownloads = min(max(1, requestedConc), ramBoundConc)
+        self.readAheadBlockCount = sourceProfile == .teldrive
+            ? min(1, max(0, readAheadBlockCount))
+            : max(0, readAheadBlockCount)
         self.headerPrefetchBytes = headerPrefetchBytes
         self.authCredential = authCredential
-        self.maxRetryAttempts = max(1, maxRetryAttempts)
+        self.maxRetryAttempts = sourceProfile == .teldrive ? max(8, maxRetryAttempts) : max(1, maxRetryAttempts)
     }
 }
 

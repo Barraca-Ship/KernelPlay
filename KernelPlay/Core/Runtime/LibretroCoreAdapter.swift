@@ -365,6 +365,20 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         renderer.setNearestFilter(nearest)
     }
 
+    public func setCoreOption(key: String, value: String) async {
+        stateLock.lock()
+        let box = coreVTableBox
+        stateLock.unlock()
+        guard let box, let instance = box.vtable.instance, let setOpt = box.vtable.set_core_option else {
+            return
+        }
+        key.withCString { k in
+            value.withCString { v in
+                setOpt(instance, k, v)
+            }
+        }
+    }
+
     public func sendInput(_ event: ControllerInputEvent) {
         inputManager.handleVirtualInput(event)
     }
@@ -400,6 +414,10 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             return "CoreMGBA.framework"
         case .ps1:
             return "CorePCSXReARMed.framework"
+        case .snes:
+            return "CoreSnes9x.framework"
+        case .nds:
+            return "CoreMelonDS.framework"
         default:
             return "CoreMGBA.framework"
         }

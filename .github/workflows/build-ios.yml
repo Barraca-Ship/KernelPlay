@@ -5,6 +5,15 @@ on:
     branches: [ main, master ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: 'Runner de macOS (usa macos-14 si macos-15 tiene cola)'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-14
 
 jobs:
   test-vfs-windows:
@@ -25,10 +34,22 @@ jobs:
 
   build-and-test-ios:
     name: Build Unsigned IPA & Run XCTests (macOS)
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Ensure Xcode 16+ Active
+        run: |
+          CURRENT_VER=$(xcodebuild -version | awk '/Xcode/{print $2}')
+          echo "Active Xcode: $CURRENT_VER"
+          if [[ "${CURRENT_VER%%.*}" -lt 16 ]]; then
+            XCODE16=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$XCODE16" ]; then
+              sudo xcode-select -s "$XCODE16/Contents/Developer"
+              xcodebuild -version
+            fi
+          fi
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -36,13 +57,31 @@ jobs:
       - name: Generate Xcode Project
         run: xcodegen generate
 
-      - name: Restore Cached Libretro iOS arm64 Cores
+      - name: Cache CoreMGBA (arm64)
         uses: actions/cache@v4
         with:
-          path: build/Cores/iphoneos
-          key: libretro-cores-ios-v1-mgba-1cf9aba0-pcsx-921faa09
+          path: build/Cores/iphoneos/CoreMGBA.framework
+          key: ios-arm64-v2-CoreMGBA-1cf9aba08f86
 
-      - name: Build & Verify Libretro iOS arm64 Cores (mGBA + PCSX-ReARMed)
+      - name: Cache CorePCSXReARMed (arm64)
+        uses: actions/cache@v4
+        with:
+          path: build/Cores/iphoneos/CorePCSXReARMed.framework
+          key: ios-arm64-v2-CorePCSXReARMed-921faa093e58
+
+      - name: Cache CoreSnes9x (arm64)
+        uses: actions/cache@v4
+        with:
+          path: build/Cores/iphoneos/CoreSnes9x.framework
+          key: ios-arm64-v2-CoreSnes9x-204ea1c0b851
+
+      - name: Cache CoreMelonDS (arm64)
+        uses: actions/cache@v4
+        with:
+          path: build/Cores/iphoneos/CoreMelonDS.framework
+          key: ios-arm64-v2-CoreMelonDS-4081e8358e66
+
+      - name: Build & Verify Libretro iOS arm64 Cores (mGBA, PCSX-ReARMed, Snes9x, melonDS)
         run: |
           chmod +x scripts/build_libretro_cores_ios.sh
           bash scripts/build_libretro_cores_ios.sh build/Cores/iphoneos build/CoreSources
@@ -63,7 +102,6 @@ jobs:
                       candidates.append((runtime, dev["name"], dev["udid"]))
           if not candidates:
               sys.exit("No available iPhone simulator found")
-          # Prefer latest iOS runtime and Pro / standard iPhone model
           candidates.sort(key=lambda x: (x[0], "Pro" in x[1], x[1]), reverse=True)
           print(candidates[0][2])
           ')
@@ -98,9 +136,11 @@ jobs:
           mkdir -p build/ipa_stage/Payload/KernelPlay.app/Frameworks
           cp -R build/Cores/iphoneos/CoreMGBA.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/CorePCSXReARMed.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/CoreSnes9x.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/CoreMelonDS.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
 
           echo "=== Verifying Embedded arm64 Frameworks in KernelPlay.app/Frameworks ==="
-          for fw in KernelCoreLibretro CoreMGBA CorePCSXReARMed; do
+          for fw in KernelCoreLibretro CoreMGBA CorePCSXReARMed CoreSnes9x CoreMelonDS; do
             BIN="build/ipa_stage/Payload/KernelPlay.app/Frameworks/${fw}.framework/${fw}"
             test -f "$BIN"
             LIPO_OUT="$(lipo -info "$BIN")"

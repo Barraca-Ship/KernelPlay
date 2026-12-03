@@ -476,4 +476,222 @@ final class CloudStreamVFSTests: XCTestCase {
         audio.pause()
         audio.stop()
     }
+
+    // MARK: - Phase 3.5: Teldrive Catalog, Normalizer, Profile & NDS Touch Mapping Tests
+
+    func testRomTitleNormalizerAndLibretroCandidates() {
+        XCTAssertEqual(
+            RomTitleNormalizer.normalize("Super Metroid (Japan, USA) (En,Ja) [!].sfc"),
+            "Super Metroid"
+        )
+        XCTAssertEqual(
+            RomTitleNormalizer.normalize("Legend of Zelda, The - A Link to the Past (USA) (Rev 1).smc"),
+            "The Legend of Zelda - A Link to the Past"
+        )
+        XCTAssertEqual(
+            RomTitleNormalizer.normalize("Final Fantasy VII (USA) (Disc 1).chd"),
+            "Final Fantasy VII"
+        )
+        XCTAssertEqual(
+            RomTitleNormalizer.normalize("Chrono.Trigger.sfc"),
+            "Chrono Trigger"
+        )
+        XCTAssertEqual(
+            RomTitleNormalizer.libretroThumbnailFilename("Pokemon: Ruby Version & Stuff / Test"),
+            "Pokemon_ Ruby Version _ Stuff _ Test"
+        )
+        let candidates = RomTitleNormalizer.libretroCandidates(
+            forRawFilename: "Mario Kart DS (USA).nds",
+            cleanTitle: "Mario Kart DS"
+        )
+        XCTAssertTrue(candidates.contains("Mario Kart DS (USA)"))
+        XCTAssertTrue(candidates.contains("Mario Kart DS"))
+    }
+
+    func testTeldriveCatalogProviderParsingAnd429Retry() async throws {
+        final class MockTeldriveHTTP: TeldriveHTTPClient, @unchecked Sendable {
+            private let lock = NSLock()
+            var requests: [URLRequest] = []
+            private var returned429Once = false
+
+            func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+                lock.lock()
+                requests.append(request)
+                let should429 = !returned429Once
+                returned429Once = true
+                lock.unlock()
+
+                let url = request.url!
+                if should429 {
+                    let resp = HTTPURLResponse(
+                        url: url,
+                        statusCode: 429,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["Retry-After": "0"]
+                    )!
+                    return (Data(), resp)
+                }
+
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let parentId = query.first(where: { $0.name == "parentId" })?.value
+                let cursor = query.first(where: { $0.name == "cursor" })?.value
+                let pathParam = query.first(where: { $0.name == "path" })?.value
+
+                let json: String
+                if pathParam == "/KernelPlay" && cursor == nil {
+                    json = """
+                    {
+                      "items": [
+                        { "id": "fld-snes", "name": "SNES", "kind": "folder" },
+                        { "id": "fld-nds", "name": "NDS", "kind": "folder" },
+                        { "id": "file-chd", "name": "Crash Bandicoot (USA).chd", "kind": "file", "size": 524288000, "hash": "abc123" }
+                      ],
+                      "nextCursor": "cur-2"
+                    }
+                    """
+                } else if pathParam == "/KernelPlay" && cursor == "cur-2" {
+                    json = """
+                    {
+                      "items": [
+                        { "id": "file-zip", "name": "BadArchive.zip", "kind": "file", "size": 102400 },
+                        { "id": "file-nsz", "name": "CompressedSwitch.nsz", "kind": "file", "size": 2048000 }
+                      ]
+                    }
+                    """
+                } else if parentId == "fld-snes" {
+                    json = """
+                    {
+                      "items": [
+                        { "id": "file-smc", "name": "Chrono Trigger (USA).smc", "kind": "file", "size": 4194304, "hash": "h1" }
+                      ]
+                    }
+                    """
+                } else if parentId == "fld-nds" {
+                    json = """
+                    {
+                      "items": [
+                        { "id": "file-nds", "name": "Mario Kart DS (USA).nds", "kind": "file", "size": 33554432, "hash": "h2" }
+                      ]
+                    }
+                    """
+                } else {
+                    json = "{ \"items\": [] }"
+                }
+
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return (Data(json.utf8), resp)
+            }
+        }
+
+        let mockHTTP = MockTeldriveHTTP()
+        let provider = TeldriveCatalogProvider(httpClient: mockHTTP)
+        let baseURL = URL(string: "https://teldrive.example.com")!
+
+        let result = try await provider.syncCatalog(
+            baseURL: baseURL,
+            rootPath: "/KernelPlay",
+            authType: .cookie,
+            secret: "my_secret_cookie_val"
+        )
+
+        XCTAssertEqual(result.apiMode, .v2)
+        XCTAssertEqual(result.foldersScanned, 3)
+        XCTAssertEqual(result.games.count, 3)
+        XCTAssertEqual(result.rejectedFiles.count, 2)
+
+        let byConsole = Dictionary(uniqueKeysWithValues: result.games.map { ($0.console, $0) })
+        XCTAssertEqual(byConsole[.snes]?.title, "Chrono Trigger")
+        XCTAssertEqual(byConsole[.snes]?.format, "smc")
+        XCTAssertEqual(byConsole[.nds]?.title, "Mario Kart DS")
+        XCTAssertEqual(byConsole[.ps1]?.title, "Crash Bandicoot")
+        XCTAssertTrue(byConsole[.ps1]?.romUrl.absoluteString.contains("/api/v1/files/file-chd/content/") == true)
+        XCTAssertTrue(
+            mockHTTP.requests.allSatisfy {
+                ($0.value(forHTTPHeaderField: "Cookie") ?? "").contains("teldrive_access=my_secret_cookie_val")
+            }
+        )
+    }
+
+    func testTeldriveProfileLimitsAndRetryAfterParser() {
+        let config = VFSConfiguration(
+            cacheRootDirectory: tempCacheRoot,
+            cacheCapacityBytes: VFSCacheLimitOption.threeGB.rawValue,
+            blockSizeBytes: VFSBlockSizeOption.twoMB.rawValue,
+            maxRAMDownloadBufferBytes: VFSConfiguration.midTierRamBufferLimit,
+            maxConcurrentDownloads: 6,
+            readAheadBlockCount: 4,
+            sourceProfile: .teldrive,
+            maxRetryAttempts: 3
+        )
+        XCTAssertLessThanOrEqual(config.maxConcurrentDownloads, 2)
+        XCTAssertLessThanOrEqual(config.readAheadBlockCount, 1)
+        XCTAssertGreaterThanOrEqual(config.maxRetryAttempts, 8)
+
+        let ps1Game = CatalogService.previewMockGames.first { $0.console == .ps1 }!
+        let vfsCfg = AppSettingsStore.shared.makeVFSConfiguration(
+            for: ps1Game,
+            auth: .cookie(value: "tok"),
+            sourceProfile: .teldrive
+        )
+        XCTAssertEqual(vfsCfg.blockSizeBytes, VFSBlockSizeOption.twoMB.rawValue)
+        XCTAssertEqual(vfsCfg.maxConcurrentDownloads, 2)
+
+        let resp = HTTPURLResponse(
+            url: URL(string: "https://teldrive.example.com")!,
+            statusCode: 429,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Retry-After": "4"]
+        )
+        XCTAssertEqual(AppleURLSessionTransport.parseRetryAfterSeconds(from: resp), 4.0)
+    }
+
+    func testNDSTouchCoordinateMappingAndCoreRouting() {
+        XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .snes), "CoreSnes9x.framework")
+        XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .nds), "CoreMelonDS.framework")
+
+        // Container wide landscape (800x400), vertical NDS dual screen aspect 256/384 = 0.6667
+        let landscapeSize = CGSize(width: 800, height: 400)
+        let videoRect = NDSTouchCoordinateMapper.displayedVideoRect(
+            in: landscapeSize,
+            aspectRatio: Float(256.0 / 384.0)
+        )
+        XCTAssertEqual(videoRect.height, 400, accuracy: 0.5)
+        XCTAssertEqual(videoRect.width, 400.0 * (256.0 / 384.0), accuracy: 0.5)
+
+        // Touch in left black pillarbox bar must return nil
+        XCTAssertNil(
+            NDSTouchCoordinateMapper.mapToLibretroPointer(
+                point: CGPoint(x: 20, y: 200),
+                containerSize: landscapeSize,
+                aspectRatio: Float(256.0 / 384.0)
+            )
+        )
+
+        // Touch exactly in center of rendered quad maps near (0, 0)
+        let centerCoords = NDSTouchCoordinateMapper.mapToLibretroPointer(
+            point: CGPoint(x: videoRect.midX, y: videoRect.midY),
+            containerSize: landscapeSize,
+            aspectRatio: Float(256.0 / 384.0)
+        )
+        XCTAssertNotNil(centerCoords)
+        XCTAssertLessThan(abs(Int(centerCoords?.x ?? 999)), 4)
+        XCTAssertLessThan(abs(Int(centerCoords?.y ?? 999)), 4)
+
+        // Touch inside bottom-screen quadrant maps positive Y (+16383 ~ middle of bottom screen)
+        let bottomCenter = NDSTouchCoordinateMapper.mapToLibretroPointer(
+            point: CGPoint(x: videoRect.midX, y: videoRect.minY + videoRect.height * 0.75),
+            containerSize: landscapeSize,
+            aspectRatio: Float(256.0 / 384.0)
+        )
+        XCTAssertNotNil(bottomCenter)
+        XCTAssertGreaterThan(bottomCenter?.y ?? 0, 15_000)
+
+        let manager = ControllerInputManager()
+        manager.handleVirtualInput(.pointerChanged(pressed: true, x: 1234, y: 16384))
+        XCTAssertEqual(manager.readInputState(port: 0, device: 6, index: 0, id: 2), 1)
+        XCTAssertEqual(manager.readInputState(port: 0, device: 6, index: 0, id: 0), 1234)
+        XCTAssertEqual(manager.readInputState(port: 0, device: 6, index: 0, id: 1), 16384)
+        manager.handleVirtualInput(.pointerChanged(pressed: false, x: 1234, y: 16384))
+        XCTAssertEqual(manager.readInputState(port: 0, device: 6, index: 0, id: 2), 0)
+    }
 }

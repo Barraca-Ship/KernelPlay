@@ -166,6 +166,7 @@ public enum ControllerInputEvent: Sendable {
     case buttonChanged(ControllerButton, pressed: Bool, value: Float)
     case leftStickChanged(x: Float, y: Float)
     case rightStickChanged(x: Float, y: Float)
+    case pointerChanged(pressed: Bool, x: Int16, y: Int16)
 }
 
 public struct CoreFrameTelemetry: Equatable, Sendable {
@@ -211,6 +212,7 @@ public protocol EmulatorCoreProtocol: AnyObject, Sendable {
     func loadState(from fileURL: URL) async throws
     func saveSRAM() async
     func setVideoFilterNearest(_ nearest: Bool)
+    func setCoreOption(key: String, value: String) async
 
     func sendInput(_ event: ControllerInputEvent)
     func currentFrameTelemetry() -> CoreFrameTelemetry
@@ -219,4 +221,5 @@ public protocol EmulatorCoreProtocol: AnyObject, Sendable {
 public extension EmulatorCoreProtocol {
     func saveSRAM() async {}
     func setVideoFilterNearest(_ nearest: Bool) {}
+    func setCoreOption(key: String, value: String) async {}
 }

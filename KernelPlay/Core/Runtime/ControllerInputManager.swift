@@ -46,6 +46,9 @@ public final class ControllerInputManager: @unchecked Sendable {
     private var physicalLeftY: Int16 = 0
     private var physicalRightX: Int16 = 0
     private var physicalRightY: Int16 = 0
+    private var pointerPressed: Bool = false
+    private var pointerX: Int16 = 0
+    private var pointerY: Int16 = 0
 
     // RetroPad joypad IDs from libretro.h
     private static let retroBitB: UInt32 = 1 << 0
@@ -86,6 +89,11 @@ public final class ControllerInputManager: @unchecked Sendable {
 
         case .rightStickChanged:
             break
+
+        case .pointerChanged(let pressed, let x, let y):
+            pointerPressed = pressed
+            pointerX = x
+            pointerY = y
         }
     }
 
@@ -150,6 +158,9 @@ public final class ControllerInputManager: @unchecked Sendable {
         let ly = physicalLeftY != 0 ? physicalLeftY : virtualLeftY
         let rx = physicalRightX
         let ry = physicalRightY
+        let ptrPressed = pointerPressed
+        let ptrX = pointerX
+        let ptrY = pointerY
         lock.unlock()
 
         switch device {
@@ -171,6 +182,15 @@ public final class ControllerInputManager: @unchecked Sendable {
             default: return 0
             }
 
+        case 6: // RETRO_DEVICE_POINTER
+            guard index == 0 else { return 0 }
+            switch id {
+            case 0: return ptrPressed ? ptrX : 0 // RETRO_DEVICE_ID_POINTER_X
+            case 1: return ptrPressed ? ptrY : 0 // RETRO_DEVICE_ID_POINTER_Y
+            case 2: return ptrPressed ? 1 : 0    // RETRO_DEVICE_ID_POINTER_PRESSED
+            default: return 0
+            }
+
         default:
             return 0
         }
@@ -186,6 +206,9 @@ public final class ControllerInputManager: @unchecked Sendable {
         physicalLeftY = 0
         physicalRightX = 0
         physicalRightY = 0
+        pointerPressed = false
+        pointerX = 0
+        pointerY = 0
         lock.unlock()
     }
 

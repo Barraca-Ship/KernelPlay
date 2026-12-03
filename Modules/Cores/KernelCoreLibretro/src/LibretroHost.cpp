@@ -125,7 +125,10 @@ struct LibretroHostInstance {
     std::vector<uint8_t> rom_buffer;
 
     uint32_t pixel_format = KP_PIXEL_FORMAT_0RGB1555;
+    std::mutex options_mutex;
     std::unordered_map<std::string, std::string> core_options;
+    std::string last_queried_option_value;
+    std::atomic<bool> options_dirty{false};
     bool core_initialized = false;
     bool game_loaded = false;
     uint64_t last_sram_hash = 0;
@@ -218,6 +221,7 @@ uint32_t map_retro_pixel_format(enum retro_pixel_format fmt) {
 }
 
 void seed_curated_core_options(LibretroHostInstance* host) {
+    std::lock_guard<std::mutex> opt_lock(host->options_mutex);
     // PCSX-ReARMed options: force interpreter (No JIT) + auto HLE/real BIOS fallback.
     host->core_options["pcsx_rearmed_bios"] = "auto";
     host->core_options["pcsx_rearmed_drc"] = "disabled";
@@ -233,10 +237,23 @@ void seed_curated_core_options(LibretroHostInstance* host) {
     host->core_options["mgba_use_bios"] = "ON";
     host->core_options["mgba_idle_optimization"] = "Remove Known";
     host->core_options["mgba_frameskip"] = "0";
+
+    // Snes9x options
+    host->core_options["snes9x_reduce_sprite_flicker"] = "disabled";
+    host->core_options["snes9x_overclock_superfx"] = "100%";
+
+    // melonDS options: direct touch input via RETRO_DEVICE_POINTER, direct FreeBIOS boot fallback, No JIT
+    host->core_options["melonds_touch_mode"] = "Touch";
+    host->core_options["melonds_boot_directly"] = "enabled";
+    host->core_options["melonds_screen_layout"] = "Top/Bottom";
+    host->core_options["melonds_screen_gap"] = "0";
+    host->core_options["melonds_jit_enable"] = "disabled";
+    host->core_options["melonds_opengl_renderer"] = "disabled";
 }
 
 void register_option_if_unset(LibretroHostInstance* host, const char* key, const char* def_val) {
     if (!key || !def_val) return;
+    std::lock_guard<std::mutex> opt_lock(host->options_mutex);
     if (host->core_options.find(key) == host->core_options.end()) {
         host->core_options.emplace(key, def_val);
     }
@@ -328,9 +345,11 @@ bool RETRO_CALLCONV host_environment_callback(unsigned cmd, void* data) {
                 var->value = nullptr;
                 return false;
             }
+            std::lock_guard<std::mutex> opt_lock(host->options_mutex);
             const auto it = host->core_options.find(var->key);
             if (it != host->core_options.end()) {
-                var->value = it->second.c_str();
+                host->last_queried_option_value = it->second;
+                var->value = host->last_queried_option_value.c_str();
                 return true;
             }
             var->value = nullptr;
@@ -354,7 +373,7 @@ bool RETRO_CALLCONV host_environment_callback(unsigned cmd, void* data) {
         }
 
         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-            if (data) *static_cast<bool*>(data) = false;
+            if (data) *static_cast<bool*>(data) = host->options_dirty.exchange(false);
             return true;
 
         case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
@@ -371,7 +390,9 @@ bool RETRO_CALLCONV host_environment_callback(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES:
             if (data) {
                 *static_cast<uint64_t*>(data) =
-                    (1ULL << RETRO_DEVICE_JOYPAD) | (1ULL << RETRO_DEVICE_ANALOG);
+                    (1ULL << RETRO_DEVICE_JOYPAD)
+                    | (1ULL << RETRO_DEVICE_ANALOG)
+                    | (1ULL << RETRO_DEVICE_POINTER);
             }
             return true;
 
@@ -999,6 +1020,16 @@ double core_get_current_fps(KPEmulatorCoreHandle instance) {
     return host->current_fps.load();
 }
 
+void core_set_core_option(KPEmulatorCoreHandle instance, const char* key, const char* value) {
+    auto* host = static_cast<LibretroHostInstance*>(instance);
+    if (!host || !key || !value) return;
+    {
+        std::lock_guard<std::mutex> opt_lock(host->options_mutex);
+        host->core_options[key] = value;
+    }
+    host->options_dirty.store(true);
+}
+
 } // namespace
 
 extern "C" __attribute__((visibility("default")))
@@ -1037,5 +1068,6 @@ int32_t kp_create_emulator_core(
     out_vtable->load_state = &core_load_state;
     out_vtable->save_sram = &core_save_sram;
     out_vtable->get_current_fps = &core_get_current_fps;
+    out_vtable->set_core_option = &core_set_core_option;
     return 0;
 }

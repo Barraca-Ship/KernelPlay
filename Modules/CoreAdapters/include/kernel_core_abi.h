@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define KERNEL_CORE_ABI_VERSION 2u
+#define KERNEL_CORE_ABI_VERSION 3u
 
 typedef struct KPEmulatorCoreInstance* KPEmulatorCoreHandle;
 
@@ -82,6 +82,7 @@ typedef struct {
     int32_t (*load_state)(KPEmulatorCoreHandle instance, const char* file_path);
     int32_t (*save_sram)(KPEmulatorCoreHandle instance);
     double  (*get_current_fps)(KPEmulatorCoreHandle instance);
+    void    (*set_core_option)(KPEmulatorCoreHandle instance, const char* key, const char* value);
 } KPEmulatorCoreVTable;
 
 /// Canonical entry point symbol exported by every Phase 3–4 emulator core `.framework`.

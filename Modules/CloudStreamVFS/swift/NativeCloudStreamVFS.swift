@@ -30,11 +30,11 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
 
     private var continuations: [UUID: AsyncStream<VFSTelemetrySnapshot>.Continuation] = [:]
     private var telemetryLoopTask: Task<Void, Never>?
-    private let transportFactory: @Sendable (StreamAuthCredential, Int) -> any CloudRangeTransportProvider
+    private let transportFactory: @Sendable (StreamAuthCredential, StreamSourceProfile, Int) -> any CloudRangeTransportProvider
 
     public init(
-        transportFactory: @escaping @Sendable (StreamAuthCredential, Int) -> any CloudRangeTransportProvider = { auth, retries in
-            AppleURLSessionTransport(authCredential: auth, maxRetries: retries)
+        transportFactory: @escaping @Sendable (StreamAuthCredential, StreamSourceProfile, Int) -> any CloudRangeTransportProvider = { auth, profile, retries in
+            AppleURLSessionTransport(authCredential: auth, sourceProfile: profile, maxRetries: retries)
         }
     ) {
         self.transportFactory = transportFactory
@@ -59,7 +59,7 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
     }
 
     public func probeRemoteSource(url: URL, auth: StreamAuthCredential) async throws -> VFSRemoteDescriptor {
-        let provider = transportFactory(auth, 3)
+        let provider = transportFactory(auth, .standard, 3)
         let head = await Task.detached(priority: .userInitiated) {
             provider.performHead(url: url)
         }.value
@@ -93,7 +93,7 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
             await closeAndPurge(gameID: existingGame.id)
         }
 
-        let provider = transportFactory(configuration.authCredential, configuration.maxRetryAttempts)
+        let provider = transportFactory(configuration.authCredential, configuration.sourceProfile, configuration.maxRetryAttempts)
         let box = CTransportBridgeBox(provider: provider)
         let retained = Unmanaged.passRetained(box)
         let bridgeCtx = SendableBridgeContext(retained: retained, box: box)
@@ -276,7 +276,8 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
 
         let headerTarget = max(1.0, Double(currentConfig?.headerPrefetchBytes ?? 1))
         let computedProgress = min(1.0, Double(cTel.disk_cache_used_bytes) / headerTarget)
-        let networkHealth: VFSNetworkHealth = (currentProvider as? AppleURLSessionTransport)?.currentNetworkHealth ?? .wifi
+        let appleTransport = currentProvider as? AppleURLSessionTransport
+        let networkHealth: VFSNetworkHealth = appleTransport?.currentNetworkHealth ?? .wifi
 
         return VFSTelemetrySnapshot(
             gameID: game.id,
@@ -292,7 +293,8 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
             lruIndexRAMBytes: Int64(cTel.lru_index_ram_bytes),
             appMemoryFootprintBytes: kp_get_process_memory_footprint(),
             networkHealth: networkHealth,
-            headerPrefetchProgress: headerProgressOverride ?? computedProgress
+            headerPrefetchProgress: headerProgressOverride ?? computedProgress,
+            retryWaitStatus: appleTransport?.currentRetryWaitStatus
         )
     }
 

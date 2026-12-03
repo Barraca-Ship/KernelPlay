@@ -56,6 +56,10 @@ public enum StorageLayout {
         applicationSupportRoot.appendingPathComponent("ArtworkCache", isDirectory: true)
     }
 
+    public static var catalogCacheDirectory: URL {
+        documentsRoot.appendingPathComponent("CatalogCache", isDirectory: true)
+    }
+
     public static var appDataDirectory: URL {
         applicationSupportRoot.appendingPathComponent("KernelPlayData", isDirectory: true)
     }
@@ -67,6 +71,8 @@ public enum StorageLayout {
             cloudStreamCacheRoot,
             documentsRoot.appendingPathComponent("Saves", isDirectory: true),
             documentsRoot.appendingPathComponent("SystemFiles", isDirectory: true),
+            documentsRoot.appendingPathComponent("System", isDirectory: true),
+            catalogCacheDirectory,
             applicationSupportRoot.appendingPathComponent("ShaderCache", isDirectory: true),
             artworkCacheDirectory,
             appDataDirectory

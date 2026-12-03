@@ -282,12 +282,15 @@ public final class CTransportBridgeBox: @unchecked Sendable {
 public final class AppleURLSessionTransport: CloudRangeTransportProvider, @unchecked Sendable {
     private let session: URLSession
     private let authCredential: StreamAuthCredential
+    private let sourceProfile: StreamSourceProfile
     private let maxRetries: Int
     private let requestTimeout: TimeInterval
 
     private let stateLock = NSLock()
     private var activeTasks: [UUID: URLSessionDataTask] = [:]
+    private var activeTaskStartTimes: [UUID: Date] = [:]
     private var activeSemaphores: [UUID: DispatchSemaphore] = [:]
+    private var activeBackoffUntil: Date?
     private var isCancelled = false
 
     private let pathMonitor: NWPathMonitor
@@ -296,6 +299,7 @@ public final class AppleURLSessionTransport: CloudRangeTransportProvider, @unche
 
     public init(
         authCredential: StreamAuthCredential = .none,
+        sourceProfile: StreamSourceProfile = .standard,
         maxRetries: Int = 5,
         requestTimeout: TimeInterval = 25
     ) {
@@ -305,13 +309,14 @@ public final class AppleURLSessionTransport: CloudRangeTransportProvider, @unche
         config.waitsForConnectivity = false
         config.timeoutIntervalForRequest = requestTimeout
         config.timeoutIntervalForResource = requestTimeout * 2
-        config.httpMaximumConnectionsPerHost = 4
+        config.httpMaximumConnectionsPerHost = sourceProfile == .teldrive ? 2 : 4
         config.allowsCellularAccess = true
         config.allowsExpensiveNetworkAccess = true
         config.allowsConstrainedNetworkAccess = true
 
         self.session = URLSession(configuration: config)
         self.authCredential = authCredential
+        self.sourceProfile = sourceProfile
         self.maxRetries = max(1, maxRetries)
         self.requestTimeout = requestTimeout
 
@@ -344,9 +349,26 @@ public final class AppleURLSessionTransport: CloudRangeTransportProvider, @unche
         return latestNetworkHealth
     }
 
+    /// Surfaces a localized wait message when Telegram / Teldrive responses take > 1.5s or hit HTTP 429/503 Retry-After.
+    public var currentRetryWaitStatus: String? {
+        guard sourceProfile == .teldrive else { return nil }
+        let now = Date()
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let until = activeBackoffUntil, until > now {
+            return "Esperando respuesta de Telegram..."
+        }
+        if let oldest = activeTaskStartTimes.values.min(), now.timeIntervalSince(oldest) > 1.5 {
+            return "Esperando respuesta de Telegram..."
+        }
+        return nil
+    }
+
     public func cancelAll() {
         stateLock.lock()
         isCancelled = true
+        activeBackoffUntil = nil
+        activeTaskStartTimes.removeAll()
         let tasks = Array(activeTasks.values)
         let semaphores = Array(activeSemaphores.values)
         activeTasks.removeAll()
@@ -361,96 +383,118 @@ public final class AppleURLSessionTransport: CloudRangeTransportProvider, @unche
     }
 
     public func performHead(url: URL) -> TransportHeadResponse {
-        var request = buildAuthorizedRequest(url: url, method: "HEAD")
-        request.timeoutInterval = requestTimeout
+        for attempt in 0..<maxRetries {
+            if checkCancelled() {
+                return TransportHeadResponse(statusCode: 0, contentLength: 0, acceptRangesBytes: false, errorMessage: "Cancelado")
+            }
 
-        let (data, response, error) = executeSync(request: request)
-        if let error {
-            return TransportHeadResponse(
-                statusCode: 0,
-                contentLength: 0,
-                acceptRangesBytes: false,
-                errorMessage: error.localizedDescription
-            )
-        }
-        guard let http = response as? HTTPURLResponse else {
-            return TransportHeadResponse(
-                statusCode: 0,
-                contentLength: 0,
-                acceptRangesBytes: false,
-                errorMessage: "Respuesta no HTTP"
-            )
-        }
+            var request = buildAuthorizedRequest(url: url, method: "HEAD")
+            request.timeoutInterval = requestTimeout
 
-        _ = data
-        let status = Int32(http.statusCode)
-        if status == 401 || status == 403 {
-            return TransportHeadResponse(
-                statusCode: status,
-                contentLength: 0,
-                acceptRangesBytes: false,
-                errorMessage: "Autenticación rechazada (\(status))"
-            )
-        }
+            let (data, response, error) = executeSync(request: request)
+            if checkCancelled() {
+                return TransportHeadResponse(statusCode: 0, contentLength: 0, acceptRangesBytes: false, errorMessage: "Cancelado")
+            }
 
-        let acceptRanges = (http.value(forHTTPHeaderField: "Accept-Ranges") ?? "").lowercased()
-        let contentLength = Int64(http.value(forHTTPHeaderField: "Content-Length") ?? "0") ?? 0
-        let eTag = http.value(forHTTPHeaderField: "ETag")
+            if let http = response as? HTTPURLResponse {
+                _ = data
+                let status = Int32(http.statusCode)
+                if status == 401 || status == 403 {
+                    return TransportHeadResponse(
+                        statusCode: status,
+                        contentLength: 0,
+                        acceptRangesBytes: false,
+                        errorMessage: "Autenticación rechazada (\(status))"
+                    )
+                }
 
-        if acceptRanges.contains("none") {
-            return TransportHeadResponse(
-                statusCode: status,
-                contentLength: contentLength,
-                acceptRangesBytes: false,
-                eTag: eTag,
-                errorMessage: "Servidor declara Accept-Ranges: none"
-            )
-        }
+                if status == 429 || status == 503 {
+                    if attempt + 1 < maxRetries {
+                        waitBackoff(attempt: attempt, response: http)
+                        continue
+                    }
+                }
 
-        if (status == 200 || status == 206) && acceptRanges.contains("bytes") && contentLength > 0 {
-            return TransportHeadResponse(
-                statusCode: status,
-                contentLength: contentLength,
-                acceptRangesBytes: true,
-                eTag: eTag
-            )
-        }
+                let acceptRanges = (http.value(forHTTPHeaderField: "Accept-Ranges") ?? "").lowercased()
+                let contentLength = Int64(http.value(forHTTPHeaderField: "Content-Length") ?? "0") ?? 0
+                let eTag = http.value(forHTTPHeaderField: "ETag")
 
-        // Some S3/CDN/WebDAV proxies omit Accept-Ranges on HEAD; confirm via 1-byte Range probe
-        let probeRequest = buildAuthorizedRequest(
-            url: url,
-            method: "GET",
-            extraHeaders: ["Range": "bytes=0-0"]
-        )
-        let (_, probeResponse, probeError) = executeSync(request: probeRequest)
-        if let probeError {
-            return TransportHeadResponse(
-                statusCode: status,
-                contentLength: contentLength,
-                acceptRangesBytes: false,
-                errorMessage: probeError.localizedDescription
-            )
-        }
-        guard let probeHTTP = probeResponse as? HTTPURLResponse else {
-            return TransportHeadResponse(
-                statusCode: status,
-                contentLength: contentLength,
-                acceptRangesBytes: false,
-                errorMessage: "Fallo en sonda Range 0-0"
-            )
-        }
+                if acceptRanges.contains("none") {
+                    return TransportHeadResponse(
+                        statusCode: status,
+                        contentLength: contentLength,
+                        acceptRangesBytes: false,
+                        eTag: eTag,
+                        errorMessage: "Servidor declara Accept-Ranges: none"
+                    )
+                }
 
-        let probeStatus = Int32(probeHTTP.statusCode)
-        let parsedTotal = Self.parseTotalLength(fromContentRange: probeHTTP.value(forHTTPHeaderField: "Content-Range"))
-            ?? contentLength
-        let supportsRanges = (probeStatus == 206) && parsedTotal > 0
+                if (status == 200 || status == 206) && acceptRanges.contains("bytes") && contentLength > 0 {
+                    return TransportHeadResponse(
+                        statusCode: status,
+                        contentLength: contentLength,
+                        acceptRangesBytes: true,
+                        eTag: eTag
+                    )
+                }
+
+                // Some S3/CDN/Teldrive proxies omit Accept-Ranges on HEAD; confirm via 1-byte Range probe
+                let probeRequest = buildAuthorizedRequest(
+                    url: url,
+                    method: "GET",
+                    extraHeaders: ["Range": "bytes=0-0"]
+                )
+                let (_, probeResponse, probeError) = executeSync(request: probeRequest)
+                if let probeHTTP = probeResponse as? HTTPURLResponse {
+                    let probeStatus = Int32(probeHTTP.statusCode)
+                    if (probeStatus == 429 || probeStatus == 503), attempt + 1 < maxRetries {
+                        waitBackoff(attempt: attempt, response: probeHTTP)
+                        continue
+                    }
+                    let parsedTotal = Self.parseTotalLength(fromContentRange: probeHTTP.value(forHTTPHeaderField: "Content-Range"))
+                        ?? contentLength
+                    let supportsRanges = (probeStatus == 206) && parsedTotal > 0
+
+                    return TransportHeadResponse(
+                        statusCode: probeStatus,
+                        contentLength: parsedTotal,
+                        acceptRangesBytes: supportsRanges,
+                        eTag: probeHTTP.value(forHTTPHeaderField: "ETag") ?? eTag,
+                        errorMessage: supportsRanges ? nil : "El servidor devolvió HTTP \(probeStatus) en lugar de 206 Partial Content"
+                    )
+                }
+
+                if let probeError {
+                    if shouldRetry(error: probeError, response: nil), attempt + 1 < maxRetries {
+                        waitBackoff(attempt: attempt, response: nil)
+                        continue
+                    }
+                    return TransportHeadResponse(
+                        statusCode: status,
+                        contentLength: contentLength,
+                        acceptRangesBytes: false,
+                        errorMessage: probeError.localizedDescription
+                    )
+                }
+            } else if let error {
+                if shouldRetry(error: error, response: nil), attempt + 1 < maxRetries {
+                    waitBackoff(attempt: attempt, response: nil)
+                    continue
+                }
+                return TransportHeadResponse(
+                    statusCode: 0,
+                    contentLength: 0,
+                    acceptRangesBytes: false,
+                    errorMessage: error.localizedDescription
+                )
+            }
+        }
 
         return TransportHeadResponse(
-            statusCode: probeStatus,
-            contentLength: parsedTotal,
-            acceptRangesBytes: supportsRanges,
-            eTag: probeHTTP.value(forHTTPHeaderField: "ETag") ?? eTag,
-            errorMessage: supportsRanges ? nil : "El servidor devolvió HTTP \(probeStatus) en lugar de 206 Partial Content"
+            statusCode: 0,
+            contentLength: 0,
+            acceptRangesBytes: false,
+            errorMessage: "No se pudo verificar soporte HTTP Range tras múltiples reintentos"
         )
     }
 
@@ -514,27 +558,65 @@ public final class AppleURLSessionTransport: CloudRangeTransportProvider, @unche
                 )
             }
 
-            // Exponential backoff with jitter (150ms, 300ms, 600ms, 1200ms...)
-            let delaySeconds = min(4.0, 0.15 * pow(2.0, Double(attempt)))
-            let sem = DispatchSemaphore(value: 0)
-            let waitID = UUID()
-            stateLock.lock()
-            if !isCancelled {
-                activeSemaphores[waitID] = sem
-            }
-            stateLock.unlock()
-
-            _ = sem.wait(timeout: .now() + delaySeconds)
-
-            stateLock.lock()
-            activeSemaphores.removeValue(forKey: waitID)
-            stateLock.unlock()
+            waitBackoff(attempt: attempt, response: response as? HTTPURLResponse)
         }
 
         return TransportRangeResponse(statusCode: 0, bytesReceived: 0, errorMessage: "Reintentos agotados")
     }
 
     // MARK: - Helpers
+
+    public static func parseRetryAfterSeconds(from response: HTTPURLResponse?) -> TimeInterval? {
+        guard let raw = response?.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        if let numeric = TimeInterval(raw) {
+            return max(0.0, numeric)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        if let date = formatter.date(from: raw) {
+            return max(0.0, date.timeIntervalSinceNow)
+        }
+        return nil
+    }
+
+    private func waitBackoff(attempt: Int, response: HTTPURLResponse?) {
+        let retryAfter = Self.parseRetryAfterSeconds(from: response)
+        let baseDelay: TimeInterval
+        if let retryAfter {
+            baseDelay = min(60.0, max(0.25, retryAfter))
+        } else if sourceProfile == .teldrive {
+            baseDelay = min(15.0, 0.45 * pow(2.0, Double(attempt)))
+        } else {
+            baseDelay = min(4.0, 0.15 * pow(2.0, Double(attempt)))
+        }
+        let jitter = Double.random(in: 0.0...0.2)
+        let delaySeconds = baseDelay + jitter
+
+        let sem = DispatchSemaphore(value: 0)
+        let waitID = UUID()
+        let isThrottleStatus = response.map { $0.statusCode == 429 || $0.statusCode == 503 } ?? false
+
+        stateLock.lock()
+        if !isCancelled {
+            activeSemaphores[waitID] = sem
+            if isThrottleStatus || delaySeconds >= 1.5 {
+                activeBackoffUntil = Date().addingTimeInterval(delaySeconds)
+            }
+        }
+        stateLock.unlock()
+
+        _ = sem.wait(timeout: .now() + delaySeconds)
+
+        stateLock.lock()
+        activeSemaphores.removeValue(forKey: waitID)
+        activeBackoffUntil = nil
+        stateLock.unlock()
+    }
 
     private func checkCancelled() -> Bool {
         stateLock.lock()
@@ -561,6 +643,14 @@ public final class AppleURLSessionTransport: CloudRangeTransportProvider, @unche
                 request.setValue(v, forHTTPHeaderField: k)
             }
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        case .cookie(let value):
+            for (k, v) in extraHeaders {
+                request.setValue(v, forHTTPHeaderField: k)
+            }
+            let cookieHeader = value.contains("=")
+                ? value
+                : "teldrive_access=\(value); access_token=\(value)"
+            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         case .basic(let username, let password):
             for (k, v) in extraHeaders {
                 request.setValue(v, forHTTPHeaderField: k)
@@ -610,6 +700,7 @@ public final class AppleURLSessionTransport: CloudRangeTransportProvider, @unche
             return (nil, nil, URLError(.cancelled))
         }
         activeTasks[taskID] = task
+        activeTaskStartTimes[taskID] = Date()
         activeSemaphores[taskID] = semaphore
         stateLock.unlock()
 
@@ -618,6 +709,7 @@ public final class AppleURLSessionTransport: CloudRangeTransportProvider, @unche
 
         stateLock.lock()
         activeTasks.removeValue(forKey: taskID)
+        activeTaskStartTimes.removeValue(forKey: taskID)
         activeSemaphores.removeValue(forKey: taskID)
         stateLock.unlock()
 

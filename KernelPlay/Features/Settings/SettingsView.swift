@@ -8,6 +8,9 @@ public struct SettingsView: View {
     @Environment(SystemFilesManager.self) private var systemFilesManager
 
     @State private var showAddSourceSheet = false
+    @State private var showAddTeldriveSheet = false
+    @State private var steamGridKey: String = SourceCredentialStore.loadSteamGridDBKey() ?? ""
+    @State private var steamGridSavedBanner = false
     @State private var currentCacheBytes: Int64 = StorageLayout.currentStreamCacheBytes()
 
     public init() {}
@@ -51,44 +54,44 @@ public struct SettingsView: View {
                 }
             }
 
-            Section("Fuentes de catálogo JSON remoto") {
+            Section("Fuentes de catálogo (Teldrive y JSON)") {
                 if catalogService.sources.isEmpty {
-                    Text("Usando catálogo local de muestra (SampleCatalog.json). Añade la URL de tu manifiesto JSON para cargar tu nube sin escaneo masivo.")
+                    Text("Usando catálogo local de muestra. Conecta tu instancia de Teldrive (Telegram) o una fuente JSON sin descargar ROMs completas.")
                         .font(.system(size: 13))
                         .foregroundStyle(KernelTheme.secondaryText)
                 } else {
                     ForEach(catalogService.sources) { source in
                         VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Toggle(isOn: Binding(
-                                    get: { source.isEnabled },
-                                    set: { catalogService.setSourceEnabled(id: source.id, isEnabled: $0) }
-                                )) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(source.name)
-                                                .font(.system(size: 15, weight: .semibold))
-                                            Text(source.authType.rawValue.uppercased())
-                                                .font(.system(size: 10, weight: .bold))
-                                                .foregroundStyle(KernelTheme.secondaryText)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(Capsule().fill(Color.white.opacity(0.08)))
-                                        }
-                                        Text(source.manifestURL.absoluteString)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(KernelTheme.secondaryText)
-                                            .lineLimit(1)
-                                        if source.lastGameCount > 0 {
-                                            Text("\(source.lastGameCount) títulos cargados")
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(KernelTheme.readyGreen)
-                                        }
+                            Toggle(isOn: Binding(
+                                get: { source.isEnabled },
+                                set: { catalogService.setSourceEnabled(id: source.id, isEnabled: $0) }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(source.name)
+                                            .font(.system(size: 15, weight: .semibold))
+                                        Text(source.sourceKind == .teldrive ? "TELDRIVE" : source.authType.rawValue.uppercased())
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(source.sourceKind == .teldrive ? .black : KernelTheme.secondaryText)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(source.sourceKind == .teldrive ? KernelTheme.readyGreen : Color.white.opacity(0.08)))
+                                    }
+                                    Text(source.sourceKind == .teldrive
+                                         ? "\(source.manifestURL.absoluteString) (\(source.rootPath))"
+                                         : source.manifestURL.absoluteString)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(KernelTheme.secondaryText)
+                                        .lineLimit(1)
+                                    if source.lastGameCount > 0 || source.lastFoldersScanned > 0 {
+                                        Text("\(source.lastGameCount) títulos · \(source.lastFoldersScanned) carpeta(s)")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(KernelTheme.readyGreen)
                                     }
                                 }
                             }
                             if source.lastRejectedFormatCount > 0 {
-                                Text("\(source.lastRejectedFormatCount) archivo(s) con formato sólido (.zip/.nsz) rechazado(s).")
+                                Text("\(source.lastRejectedFormatCount) archivo(s) ignorados por formato sólido (.zip/.rar/.7z/.nsz).")
                                     .font(.system(size: 11))
                                     .foregroundStyle(KernelTheme.warningAmber)
                             }
@@ -108,9 +111,15 @@ public struct SettingsView: View {
                 }
 
                 Button {
+                    showAddTeldriveSheet = true
+                } label: {
+                    Label("Conectar Teldrive (Telegram)", systemImage: "paperplane.fill")
+                }
+
+                Button {
                     showAddSourceSheet = true
                 } label: {
-                    Label("Añadir manifiesto JSON (LAN / Nube)", systemImage: "plus.circle.fill")
+                    Label("Añadir manifiesto JSON (LAN / HTTPS)", systemImage: "plus.circle.fill")
                 }
 
                 if !catalogService.sources.isEmpty {
@@ -125,6 +134,31 @@ public struct SettingsView: View {
                             }
                         }
                     }
+                }
+            }
+
+            Section("Carátulas automáticas estilo Kernel") {
+                LabeledContent("Nivel 2 (Sin API Key)", value: "Libretro Thumbnails (Activo)")
+
+                SecureField("SteamGridDB API Key (Nivel 1 opcional)", text: $steamGridKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                HStack {
+                    Button("Guardar API Key en Keychain") {
+                        SourceCredentialStore.saveSteamGridDBKey(steamGridKey)
+                        steamGridSavedBanner = true
+                    }
+                    Spacer()
+                    if steamGridSavedBanner {
+                        Text("Guardada")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(KernelTheme.readyGreen)
+                    }
+                }
+
+                Button("Limpiar caché de carátulas en RAM") {
+                    ArtworkImageLoader.shared.purgeMemoryCache()
                 }
             }
 
@@ -173,6 +207,9 @@ public struct SettingsView: View {
                 Button("Cerrar") { dismiss() }
             }
         }
+        .sheet(isPresented: $showAddTeldriveSheet) {
+            AddTeldriveSourceSheet()
+        }
         .sheet(isPresented: $showAddSourceSheet) {
             AddCatalogSourceSheet()
         }
@@ -181,6 +218,151 @@ public struct SettingsView: View {
             currentCacheBytes = StorageLayout.currentStreamCacheBytes()
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+private struct AddTeldriveSourceSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(CatalogService.self) private var catalogService
+
+    @State private var name: String = "Mi Nube Telegram"
+    @State private var baseURLString: String = ""
+    @State private var rootPath: String = "/"
+    @State private var authType: SourceAuthType = .cookie
+    @State private var secret: String = ""
+
+    @State private var isTesting: Bool = false
+    @State private var testResult: TeldriveSyncResult?
+    @State private var testError: String?
+
+    private var parsedURL: URL? {
+        guard let url = URL(string: baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != nil else {
+            return nil
+        }
+        return url
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Instancia tgdrive/teldrive") {
+                    TextField("Nombre (ej. Mi Nube Telegram)", text: $name)
+                    TextField("https://teldrive.mi-servidor.com", text: $baseURLString)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Carpeta raíz (ej. / o /KernelPlay)", text: $rootPath)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                Section("Autenticación segura (Keychain)") {
+                    Picker("Método", selection: $authType) {
+                        Text("Cookie (access_token / teldrive_access)").tag(SourceAuthType.cookie)
+                        Text("Bearer JWT").tag(SourceAuthType.bearer)
+                        Text("Sin autenticación").tag(SourceAuthType.none)
+                    }
+
+                    if authType != .none {
+                        SecureField(authType == .cookie ? "Valor de access_token / Cookie" : "Token JWT Bearer", text: $secret)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                }
+
+                Section {
+                    Button {
+                        Task { await runConnectionTest() }
+                    } label: {
+                        HStack {
+                            Label("Probar conexión y sincronizar", systemImage: "checkmark.icloud.fill")
+                            if isTesting {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(parsedURL == nil || isTesting)
+                }
+
+                if let testResult {
+                    Section("Resultado de exploración") {
+                        LabeledContent("API detectada", value: testResult.apiMode == .v2 ? "Teldrive v2 (/api/v1/files)" : "Teldrive v1 (/api/files)")
+                        LabeledContent("Carpetas recorridas", value: "\(testResult.foldersScanned)")
+                        LabeledContent("Juegos válidos", value: "\(testResult.games.count)")
+                            .foregroundStyle(KernelTheme.readyGreen)
+
+                        if !testResult.rejectedFiles.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(testResult.rejectedFiles.count) archivo(s) ignorados (formato sólido no streaming):")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(KernelTheme.warningAmber)
+                                ForEach(Array(testResult.rejectedFiles.prefix(5).enumerated()), id: \.offset) { _, entry in
+                                    Text("• \(entry.fileName) — \(entry.reason)")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(KernelTheme.secondaryText)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let testError {
+                    Section("Error de conexión") {
+                        Text(testError)
+                            .font(.system(size: 12))
+                            .foregroundStyle(KernelTheme.alertRed)
+                    }
+                }
+            }
+            .navigationTitle("Conectar Teldrive")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancelar") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Guardar") {
+                        guard let url = parsedURL else { return }
+                        Task {
+                            await catalogService.addTeldriveSource(
+                                name: name,
+                                baseURL: url,
+                                rootPath: rootPath,
+                                authType: authType,
+                                secret: secret.isEmpty ? nil : secret
+                            )
+                            dismiss()
+                        }
+                    }
+                    .disabled(parsedURL == nil || isTesting)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func runConnectionTest() async {
+        guard let url = parsedURL else { return }
+        isTesting = true
+        testError = nil
+        testResult = nil
+        defer { isTesting = false }
+
+        do {
+            let result = try await catalogService.testTeldriveConnection(
+                baseURL: url,
+                rootPath: rootPath,
+                authType: authType,
+                secret: secret.isEmpty ? nil : secret
+            )
+            testResult = result
+        } catch {
+            testError = error.localizedDescription
+        }
     }
 }
 

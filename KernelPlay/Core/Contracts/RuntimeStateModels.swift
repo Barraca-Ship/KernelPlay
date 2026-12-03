@@ -149,6 +149,7 @@ public struct VFSTelemetrySnapshot: Equatable, Sendable {
     public let appMemoryFootprintBytes: UInt64
     public let networkHealth: VFSNetworkHealth
     public let headerPrefetchProgress: Double
+    public let retryWaitStatus: String?
     public let timestamp: Date
 
     public init(
@@ -166,6 +167,7 @@ public struct VFSTelemetrySnapshot: Equatable, Sendable {
         appMemoryFootprintBytes: UInt64,
         networkHealth: VFSNetworkHealth,
         headerPrefetchProgress: Double,
+        retryWaitStatus: String? = nil,
         timestamp: Date = .now
     ) {
         self.gameID = gameID
@@ -182,6 +184,7 @@ public struct VFSTelemetrySnapshot: Equatable, Sendable {
         self.appMemoryFootprintBytes = appMemoryFootprintBytes
         self.networkHealth = networkHealth
         self.headerPrefetchProgress = headerPrefetchProgress
+        self.retryWaitStatus = retryWaitStatus
         self.timestamp = timestamp
     }
 

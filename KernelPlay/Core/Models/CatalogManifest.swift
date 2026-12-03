@@ -20,34 +20,77 @@ public struct CatalogManifest: Codable, Equatable, Sendable {
     }
 }
 
+public enum CatalogSourceKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case jsonManifest = "json"
+    case teldrive = "teldrive"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .jsonManifest: return "Manifiesto JSON (LAN / HTTPS)"
+        case .teldrive: return "Teldrive (Nube Telegram)"
+        }
+    }
+}
+
 public struct CatalogSource: Identifiable, Codable, Equatable, Sendable {
     public let id: String
     public var name: String
+    public var sourceKind: CatalogSourceKind
     public var manifestURL: URL
+    public var rootPath: String
     public var authType: SourceAuthType
     public var isEnabled: Bool
     public var lastSyncedAt: Date?
     public var lastGameCount: Int
     public var lastRejectedFormatCount: Int
+    public var lastFoldersScanned: Int
 
     public init(
         id: String = UUID().uuidString,
         name: String,
+        sourceKind: CatalogSourceKind = .jsonManifest,
         manifestURL: URL,
+        rootPath: String = "/",
         authType: SourceAuthType = .none,
         isEnabled: Bool = true,
         lastSyncedAt: Date? = nil,
         lastGameCount: Int = 0,
-        lastRejectedFormatCount: Int = 0
+        lastRejectedFormatCount: Int = 0,
+        lastFoldersScanned: Int = 0
     ) {
         self.id = id
         self.name = name
+        self.sourceKind = sourceKind
         self.manifestURL = manifestURL
+        self.rootPath = rootPath.isEmpty ? "/" : rootPath
         self.authType = authType
         self.isEnabled = isEnabled
         self.lastSyncedAt = lastSyncedAt
         self.lastGameCount = lastGameCount
         self.lastRejectedFormatCount = lastRejectedFormatCount
+        self.lastFoldersScanned = lastFoldersScanned
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, sourceKind, manifestURL, rootPath, authType, isEnabled
+        case lastSyncedAt, lastGameCount, lastRejectedFormatCount, lastFoldersScanned
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        sourceKind = try container.decodeIfPresent(CatalogSourceKind.self, forKey: .sourceKind) ?? .jsonManifest
+        manifestURL = try container.decode(URL.self, forKey: .manifestURL)
+        rootPath = try container.decodeIfPresent(String.self, forKey: .rootPath) ?? "/"
+        authType = try container.decodeIfPresent(SourceAuthType.self, forKey: .authType) ?? .none
+        isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        lastSyncedAt = try container.decodeIfPresent(Date.self, forKey: .lastSyncedAt)
+        lastGameCount = try container.decodeIfPresent(Int.self, forKey: .lastGameCount) ?? 0
+        lastRejectedFormatCount = try container.decodeIfPresent(Int.self, forKey: .lastRejectedFormatCount) ?? 0
+        lastFoldersScanned = try container.decodeIfPresent(Int.self, forKey: .lastFoldersScanned) ?? 0
     }
 }
 

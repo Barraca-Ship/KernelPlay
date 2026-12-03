@@ -26,6 +26,7 @@ public struct GameSessionView: View {
     @State private var showQuickSettings: Bool = false
     @State private var hasPhysicalController: Bool = !GCController.controllers().isEmpty
     @State private var forceShowTouchControls: Bool = false
+    @State private var ndsHorizontalLayout: Bool = false
     @State private var saveFeedback: String? = nil
     @State private var launchError: String? = nil
 
@@ -108,9 +109,9 @@ public struct GameSessionView: View {
                     .background(Capsule().fill(.white))
                     .padding(.top, 8)
                 } else {
-                    Text("Precargando cabecera en streaming · \(telemetry.downloadSpeedFormatted)")
+                    Text(telemetry.retryWaitStatus ?? "Precargando cabecera en streaming · \(telemetry.downloadSpeedFormatted)")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(KernelTheme.secondaryText)
+                        .foregroundStyle(telemetry.retryWaitStatus != nil ? KernelTheme.warningAmber : KernelTheme.secondaryText)
 
                     ProgressView(value: min(max(telemetry.headerPrefetchProgress, 0.0), 1.0))
                         .progressViewStyle(.linear)
@@ -150,10 +151,41 @@ public struct GameSessionView: View {
                 .ignoresSafeArea()
             }
 
-            // Discrete floating Kernel pause trigger respecting safe areas (Dynamic Island)
+            // Discrete floating Kernel pause trigger & quick NDS screen orientation button
             VStack {
-                HStack {
+                HStack(spacing: 10) {
+                    if let waitStatus = telemetry.retryWaitStatus {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                            Text(waitStatus)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .kernelGlassSurface(cornerRadius: 16, fillOpacity: 0.48, borderOpacity: 0.16)
+                        .padding(.top, 10)
+                        .padding(.leading, 14)
+                    }
+
                     Spacer()
+
+                    if game.console == .nds {
+                        Button {
+                            Task { await toggleNDSScreenLayout() }
+                        } label: {
+                            Image(systemName: ndsHorizontalLayout ? "rectangle.split.2x1" : "rectangle.split.1x2")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 36, height: 36)
+                                .kernelGlassSurface(cornerRadius: 18, fillOpacity: 0.35, borderOpacity: 0.14)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 10)
+                    }
+
                     Button {
                         Task { await openPauseOverlay() }
                     } label: {
@@ -175,7 +207,13 @@ public struct GameSessionView: View {
     @ViewBuilder
     private var renderContentView: some View {
         if let libretroAdapter = coreLifecycleManager.activeCore as? LibretroCoreAdapter {
-            MetalVideoSurfaceView(renderer: libretroAdapter.renderer)
+            MetalVideoSurfaceView(
+                renderer: libretroAdapter.renderer,
+                pointerInputEnabled: game.console == .nds,
+                onPointerEvent: { event in
+                    libretroAdapter.sendInput(event)
+                }
+            )
         } else {
             ZStack {
                 LinearGradient(
@@ -277,6 +315,23 @@ public struct GameSessionView: View {
                     Toggle("Mostrar táctil", isOn: $forceShowTouchControls)
                         .labelsHidden()
                         .tint(.white)
+                }
+
+                if game.console == .nds {
+                    HStack {
+                        Text("Disposición pantallas NDS")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(KernelTheme.secondaryText)
+                        Spacer()
+                        Button(ndsHorizontalLayout ? "Horizontal (L/R)" : "Vertical (Top/Bottom)") {
+                            Task { await toggleNDSScreenLayout() }
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                    }
                 }
 
                 if let saveFeedback {
@@ -426,7 +481,8 @@ public struct GameSessionView: View {
         do {
             let core = try await coreLifecycleManager.loadCore(for: game.console)
             let auth = catalogService.authCredential(for: game)
-            let vfsConfig = settings.makeVFSConfiguration(for: game, auth: auth)
+            let profile = catalogService.sourceProfile(for: game)
+            let vfsConfig = settings.makeVFSConfiguration(for: game, auth: auth, sourceProfile: profile)
             let descriptor = try await vfs.open(game: game, configuration: vfsConfig)
             let coreConfig = settings.makeCoreConfiguration(for: game)
             let launchCtx = CoreLaunchContext(
@@ -451,6 +507,15 @@ public struct GameSessionView: View {
         } catch {
             launchError = error.localizedDescription
         }
+    }
+
+    private func toggleNDSScreenLayout() async {
+        ndsHorizontalLayout.toggle()
+        let layoutValue = ndsHorizontalLayout ? "Left/Right" : "Top/Bottom"
+        await coreLifecycleManager.activeCore?.setCoreOption(
+            key: "melonds_screen_layout",
+            value: layoutValue
+        )
     }
 
     private func shutdownAndPurgeSession() async {

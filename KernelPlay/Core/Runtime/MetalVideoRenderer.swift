@@ -4,6 +4,59 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
+/// Maps touch points inside the aspect-fitted Metal surface directly to libretro `RETRO_DEVICE_POINTER`
+/// coordinates in `[-0x7fff, 0x7fff]` for Nintendo DS touchscreen emulation.
+public enum NDSTouchCoordinateMapper {
+    public struct PointerCoordinates: Equatable, Sendable {
+        public let x: Int16
+        public let y: Int16
+
+        public init(x: Int16, y: Int16) {
+            self.x = x
+            self.y = y
+        }
+    }
+
+    public static func displayedVideoRect(in containerSize: CGSize, aspectRatio: Float) -> CGRect {
+        guard containerSize.width > 0, containerSize.height > 0 else {
+            return .zero
+        }
+        let viewAspect = Float(containerSize.width / containerSize.height)
+        let targetAspect = max(aspectRatio, 0.1)
+
+        var scaleX: Float = 1.0
+        var scaleY: Float = 1.0
+        if viewAspect > targetAspect {
+            scaleX = targetAspect / viewAspect
+        } else {
+            scaleY = viewAspect / targetAspect
+        }
+
+        let rectW = containerSize.width * CGFloat(scaleX)
+        let rectH = containerSize.height * CGFloat(scaleY)
+        let originX = (containerSize.width - rectW) * 0.5
+        let originY = (containerSize.height - rectH) * 0.5
+        return CGRect(x: originX, y: originY, width: rectW, height: rectH)
+    }
+
+    public static func mapToLibretroPointer(
+        point: CGPoint,
+        containerSize: CGSize,
+        aspectRatio: Float
+    ) -> PointerCoordinates? {
+        let videoRect = displayedVideoRect(in: containerSize, aspectRatio: aspectRatio)
+        guard videoRect.width > 1, videoRect.height > 1, videoRect.contains(point) else {
+            return nil
+        }
+
+        let nx = min(1.0, max(0.0, (point.x - videoRect.minX) / videoRect.width))
+        let ny = min(1.0, max(0.0, (point.y - videoRect.minY) / videoRect.height))
+        let px = Int16((nx * 2.0 - 1.0) * 32767.0)
+        let py = Int16((ny * 2.0 - 1.0) * 32767.0)
+        return PointerCoordinates(x: px, y: py)
+    }
+}
+
 public final class MetalRenderContainerView: UIView {
     public override class var layerClass: AnyClass {
         CAMetalLayer.self
@@ -15,6 +68,11 @@ public final class MetalRenderContainerView: UIView {
     }
 
     public weak var renderer: MetalVideoRenderer?
+    public var pointerInputEnabled: Bool = false
+    public var onPointerEvent: ((ControllerInputEvent) -> Void)?
+    private var activeTouchID: ObjectIdentifier?
+    private var lastPointerX: Int16 = 0
+    private var lastPointerY: Int16 = 0
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -29,6 +87,7 @@ public final class MetalRenderContainerView: UIView {
     private func configureLayer() {
         backgroundColor = .black
         isOpaque = true
+        isMultipleTouchEnabled = false
         contentScaleFactor = UIScreen.main.scale
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
@@ -48,24 +107,90 @@ public final class MetalRenderContainerView: UIView {
         }
         renderer?.attach(layer: metalLayer)
     }
+
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard pointerInputEnabled, let touch = touches.first else {
+            super.touchesBegan(touches, with: event)
+            return
+        }
+        activeTouchID = ObjectIdentifier(touch)
+        forwardTouch(touch, active: true)
+    }
+
+    public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard pointerInputEnabled,
+              let touch = touches.first(where: { ObjectIdentifier($0) == activeTouchID }) else {
+            super.touchesMoved(touches, with: event)
+            return
+        }
+        forwardTouch(touch, active: true)
+    }
+
+    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard pointerInputEnabled,
+              let touch = touches.first(where: { ObjectIdentifier($0) == activeTouchID }) else {
+            super.touchesEnded(touches, with: event)
+            return
+        }
+        activeTouchID = nil
+        forwardTouch(touch, active: false)
+    }
+
+    public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard pointerInputEnabled,
+              touches.contains(where: { ObjectIdentifier($0) == activeTouchID }) else {
+            super.touchesCancelled(touches, with: event)
+            return
+        }
+        activeTouchID = nil
+        onPointerEvent?(.pointerChanged(pressed: false, x: lastPointerX, y: lastPointerY))
+    }
+
+    private func forwardTouch(_ touch: UITouch, active: Bool) {
+        let loc = touch.location(in: self)
+        let aspect = renderer?.currentAspectRatio ?? (256.0 / 384.0)
+        if active, let mapped = NDSTouchCoordinateMapper.mapToLibretroPointer(
+            point: loc,
+            containerSize: bounds.size,
+            aspectRatio: aspect
+        ) {
+            lastPointerX = mapped.x
+            lastPointerY = mapped.y
+            onPointerEvent?(.pointerChanged(pressed: true, x: mapped.x, y: mapped.y))
+        } else {
+            onPointerEvent?(.pointerChanged(pressed: false, x: lastPointerX, y: lastPointerY))
+        }
+    }
 }
 
 public struct MetalVideoSurfaceView: UIViewRepresentable {
     public let renderer: MetalVideoRenderer
+    public var pointerInputEnabled: Bool
+    public var onPointerEvent: ((ControllerInputEvent) -> Void)?
 
-    public init(renderer: MetalVideoRenderer) {
+    public init(
+        renderer: MetalVideoRenderer,
+        pointerInputEnabled: Bool = false,
+        onPointerEvent: ((ControllerInputEvent) -> Void)? = nil
+    ) {
         self.renderer = renderer
+        self.pointerInputEnabled = pointerInputEnabled
+        self.onPointerEvent = onPointerEvent
     }
 
     public func makeUIView(context: Context) -> MetalRenderContainerView {
         let view = MetalRenderContainerView(frame: .zero)
         view.renderer = renderer
+        view.pointerInputEnabled = pointerInputEnabled
+        view.onPointerEvent = onPointerEvent
         renderer.attach(layer: view.metalLayer)
         return view
     }
 
     public func updateUIView(_ uiView: MetalRenderContainerView, context: Context) {
         uiView.renderer = renderer
+        uiView.pointerInputEnabled = pointerInputEnabled
+        uiView.onPointerEvent = onPointerEvent
         renderer.attach(layer: uiView.metalLayer)
     }
 }
@@ -191,6 +316,12 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         lock.lock()
         aspectRatio = ratio
         lock.unlock()
+    }
+
+    public var currentAspectRatio: Float {
+        lock.lock()
+        defer { lock.unlock() }
+        return aspectRatio
     }
 
     public func renderFrame(

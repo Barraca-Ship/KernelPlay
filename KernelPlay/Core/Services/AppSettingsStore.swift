@@ -76,10 +76,21 @@ public final class AppSettingsStore {
         }
     }
 
-    public func makeVFSConfiguration(for game: Game, auth: StreamAuthCredential = .none) -> VFSConfiguration {
+    public func makeVFSConfiguration(
+        for game: Game,
+        auth: StreamAuthCredential = .none,
+        sourceProfile: StreamSourceProfile = .standard
+    ) -> VFSConfiguration {
         let spec = game.consoleSpec
-        let blockSize = spec.defaultBlockSizeBytes
+        let blockSize: Int
+        if sourceProfile == .teldrive && spec.id == .ps1 {
+            blockSize = VFSBlockSizeOption.twoMB.rawValue
+        } else {
+            blockSize = spec.defaultBlockSizeBytes
+        }
         let ramBufferCap = spec.maxRamBufferBytes
+        let maxConcurrency = sourceProfile == .teldrive ? 2 : (spec.tier == .tier1 ? 2 : 3)
+        let readAheadCount = sourceProfile == .teldrive ? 1 : 2
 
         return VFSConfiguration(
             cacheRootDirectory: StorageLayout.cloudStreamCacheRoot,
@@ -87,10 +98,12 @@ public final class AppSettingsStore {
             blockSizeBytes: blockSize,
             pinnedHeaderBytes: VFSConfiguration.defaultPinnedHeaderBytes,
             maxRAMDownloadBufferBytes: ramBufferCap,
-            maxConcurrentDownloads: spec.tier == .tier1 ? 2 : 3,
-            readAheadBlockCount: 2,
+            maxConcurrentDownloads: maxConcurrency,
+            readAheadBlockCount: readAheadCount,
             headerPrefetchBytes: min(game.fileSizeBytes, 32 * 1024 * 1024),
-            authCredential: auth
+            authCredential: auth,
+            sourceProfile: sourceProfile,
+            maxRetryAttempts: sourceProfile == .teldrive ? 8 : 5
         )
     }
 
