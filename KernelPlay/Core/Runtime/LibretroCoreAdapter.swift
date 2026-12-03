@@ -56,7 +56,7 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         entryPoint: KPCreateEmulatorCoreFn,
         initialNearestFilter: Bool = true
     ) {
-        self.capabilities = spec
+        self.capabilities = EmulatorCoreCapabilities(spec: spec)
         self.entryFnBox = SendableCorePointer(fn: entryPoint)
         self.renderer = MetalVideoRenderer(useNearestFilter: initialNearestFilter)
         self.audioOutput = CoreAudioOutput(capacityFrames: 8192, initialSourceRate: 44_100.0)
@@ -121,6 +121,9 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         try? FileManager.default.createDirectory(at: shaderDir, withIntermediateDirectories: true)
         if launchContext.game.console == .psp {
             Self.installPPSSPPAssetsIfNeeded(into: systemDir)
+        }
+        if launchContext.game.console == .gamecube || launchContext.game.console == .wii {
+            Self.installDolphinAssetsIfNeeded(into: systemDir)
         }
         if launchContext.game.console == .threeDS {
             Self.syncAzaharSysdata(
@@ -431,6 +434,8 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             return "KernelCorePPSSPP.framework"
         case .threeDS:
             return "KernelCoreAzahar.framework"
+        case .gamecube, .wii:
+            return "KernelCoreDolphin.framework"
         default:
             return "CoreMGBA.framework"
         }
@@ -462,6 +467,40 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         do {
             try fm.copyItem(at: source, to: target)
             try ppssppAssetsVersion.write(to: marker, atomically: true, encoding: .utf8)
+        } catch {
+            try? fm.removeItem(at: marker)
+        }
+    }
+
+    /// Dolphin's libretro core resolves Sys as `<system>/dolphin-emu/Sys` (GameSettings, shaders,
+    /// fonts, GC/Wii data tables) and its user dir as `<saves>/User` (memory cards, Wii NAND
+    /// saves, config). The Sys tree ships inside KernelCoreDolphin.framework/dolphin-emu and is
+    /// copied once per asset version; no IPL/firmware is bundled.
+    private static let dolphinAssetsVersion = "ef51acdf9160"
+
+    private static func installDolphinAssetsIfNeeded(into systemDir: URL) {
+        let fm = FileManager.default
+        let marker = systemDir.appendingPathComponent("dolphin_assets.version", isDirectory: false)
+        let target = systemDir
+            .appendingPathComponent("dolphin-emu", isDirectory: true)
+            .appendingPathComponent("Sys", isDirectory: true)
+        if let current = try? String(contentsOf: marker, encoding: .utf8),
+           current == dolphinAssetsVersion,
+           fm.fileExists(atPath: target.appendingPathComponent("GameSettings").path) {
+            return
+        }
+        guard let source = Bundle.main.privateFrameworksURL?
+            .appendingPathComponent("KernelCoreDolphin.framework", isDirectory: true)
+            .appendingPathComponent("dolphin-emu", isDirectory: true)
+            .appendingPathComponent("Sys", isDirectory: true),
+              fm.fileExists(atPath: source.path) else {
+            return
+        }
+        try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.removeItem(at: target)
+        do {
+            try fm.copyItem(at: source, to: target)
+            try dolphinAssetsVersion.write(to: marker, atomically: true, encoding: .utf8)
         } catch {
             try? fm.removeItem(at: marker)
         }

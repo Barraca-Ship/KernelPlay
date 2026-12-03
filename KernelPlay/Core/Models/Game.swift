@@ -83,7 +83,17 @@ public struct Game: Identifiable, Codable, Hashable, Sendable {
     }
 
     public var formatValidation: FormatValidationResult {
-        ROMFormatValidator.validate(format: format, for: console)
+        ROMFormatValidator.validate(
+            fileName: romUrl.lastPathComponent.removingPercentEncoding ?? romUrl.lastPathComponent,
+            format: format,
+            for: console
+        )
+    }
+
+    /// Lowercased extension without the dot (e.g. "iso", "chd"); used to build `csvfs://<id>.<ext>`.
+    public var fileExtension: String {
+        let declared = format.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        return declared.isEmpty ? romUrl.pathExtension.lowercased() : declared
     }
 
     public var isStreamableFormat: Bool {

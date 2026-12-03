@@ -29,6 +29,7 @@ public struct GameSessionView: View {
     @State private var ndsHorizontalLayout: Bool = false
     @State private var threeDSLayout: ThreeDSScreenLayout = .stacked
     @State private var threeDSSwapScreens: Bool = false
+    @State private var dolphinLayout: DolphinControllerLayout? = nil
     @State private var isRestartingCore: Bool = false
     @State private var saveFeedback: String? = nil
     @State private var launchError: String? = nil
@@ -148,7 +149,7 @@ public struct GameSessionView: View {
             }
 
             if forceShowTouchControls || !(hasPhysicalController && settings.touchControlsAutoHide) {
-                TouchControllerOverlay(console: game.console) { event in
+                TouchControllerOverlay(console: game.console, dolphinLayout: currentDolphinLayout) { event in
                     coreLifecycleManager.activeCore?.sendInput(event)
                 }
                 .ignoresSafeArea()
@@ -180,6 +181,20 @@ public struct GameSessionView: View {
                             Task { await applyThreeDSLayout(threeDSLayout.next) }
                         } label: {
                             Image(systemName: threeDSLayout.symbolName)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 36, height: 36)
+                                .kernelGlassSurface(cornerRadius: 18, fillOpacity: 0.35, borderOpacity: 0.14)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 10)
+                    }
+
+                    if game.console == .wii {
+                        Button {
+                            Task { await applyDolphinLayout(currentDolphinLayout.next(for: game.console)) }
+                        } label: {
+                            Image(systemName: currentDolphinLayout.symbolName)
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.white.opacity(0.85))
                                 .frame(width: 36, height: 36)
@@ -226,7 +241,8 @@ public struct GameSessionView: View {
         if let libretroAdapter = coreLifecycleManager.activeCore as? LibretroCoreAdapter {
             MetalVideoSurfaceView(
                 renderer: libretroAdapter.renderer,
-                pointerInputEnabled: game.console == .nds || game.console == .threeDS,
+                // Wii: touch drives the Wiimote IR pointer (dolphin_ir_mode = 2, RETRO_DEVICE_POINTER).
+                pointerInputEnabled: game.console == .nds || game.console == .threeDS || game.console == .wii,
                 onPointerEvent: { event in
                     libretroAdapter.sendInput(event)
                 }
@@ -374,6 +390,26 @@ public struct GameSessionView: View {
                                 .foregroundStyle(.white)
                         }
                         .tint(.white)
+                    }
+                }
+
+                if game.console == .wii {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Mando Wii")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(KernelTheme.secondaryText)
+                        Picker("Mando", selection: Binding(
+                            get: { currentDolphinLayout },
+                            set: { newValue in Task { await applyDolphinLayout(newValue) } }
+                        )) {
+                            ForEach(DolphinControllerLayout.choices(for: game.console)) { layout in
+                                Text(layout.title).tag(layout)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Text("Toca la pantalla para apuntar con el Wiimote.")
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(KernelTheme.secondaryText)
                     }
                 }
 
@@ -616,6 +652,21 @@ public struct GameSessionView: View {
         await coreLifecycleManager.activeCore?.setCoreOption(
             key: "citra_layout_option",
             value: layout.coreValue
+        )
+    }
+
+    private var currentDolphinLayout: DolphinControllerLayout {
+        dolphinLayout ?? DolphinControllerLayout.defaultLayout(for: game.console)
+    }
+
+    /// Wii only: swaps the emulated controller live; the core re-reads
+    /// `dolphin_wiimote_default_device` on the next variable update.
+    private func applyDolphinLayout(_ layout: DolphinControllerLayout) async {
+        dolphinLayout = layout
+        guard game.console == .wii else { return }
+        await coreLifecycleManager.activeCore?.setCoreOption(
+            key: "dolphin_wiimote_default_device",
+            value: layout.wiiDeviceOptionValue
         )
     }
 

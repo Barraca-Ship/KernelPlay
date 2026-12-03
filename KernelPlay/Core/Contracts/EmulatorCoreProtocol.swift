@@ -19,6 +19,25 @@ public enum GraphicsBackend: String, Codable, CaseIterable, Identifiable, Sendab
     }
 }
 
+public extension EmulatorCoreCapabilities {
+    init(spec: ConsoleSpec) {
+        self.init(
+            coreIdentifier: spec.id.rawValue,
+            displayName: spec.targetCoreName,
+            frameworkName: spec.frameworkName,
+            tier: spec.tier,
+            supportedConsoles: [spec.id],
+            supportedFormats: spec.supportedFormats,
+            requiresJIT: spec.jitRequirement == .mandatory,
+            supportsSaveStates: true,
+            defaultBlockSizeBytes: spec.defaultBlockSizeBytes,
+            maxRamBufferBytes: spec.maxRamBufferBytes,
+            canUnloadCleanly: spec.canUnloadCleanly,
+            minimumRAMBytes: UInt64(spec.minimumRAMGB) * 1_073_741_824
+        )
+    }
+}
+
 public struct EmulatorCoreCapabilities: Equatable, Sendable {
     public let coreIdentifier: String
     public let displayName: String

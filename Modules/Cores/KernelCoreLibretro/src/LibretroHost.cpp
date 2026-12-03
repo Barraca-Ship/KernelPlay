@@ -305,6 +305,25 @@ void seed_curated_core_options(LibretroHostInstance* host) {
     host->core_options["citra_use_libretro_save_path"] = "LibRetro Default";
     host->core_options["citra_enable_touch_touchscreen"] = "enabled";
     host->core_options["citra_enable_mouse_touchscreen"] = "disabled";
+
+    // Dolphin (Phase 4C): JITARM64 only with a JIT enabler (the core also probes
+    // GET_JIT_CAPABLE and falls back by itself), CachedInterpreter otherwise. Fastmem needs
+    // a huge reserved mapping that iOS refuses without the extended-VA entitlement, so it
+    // stays off. Vulkan via MoltenVK, async shader compilation (skip drawing) to avoid
+    // stutter, EFB scale from the session's resolution scale. Wii port device comes from the
+    // touch layout (GC / Wiimote+Nunchuk / Classic), updated live via core_set_core_option.
+    host->core_options["dolphin_cpu_core"] = jit ? "4" : "5";
+    host->core_options["dolphin_fastmem"] = "disabled";
+    host->core_options["dolphin_fastmem_arena"] = "disabled";
+    host->core_options["dolphin_renderer"] = "Hardware";
+    host->core_options["dolphin_efb_scale"] = std::to_string(scale);
+    host->core_options["dolphin_shader_compilation_mode"] = "3";
+    host->core_options["dolphin_wait_for_shaders"] = "disabled";
+    host->core_options["dolphin_dsp_hle"] = "enabled";
+    host->core_options["dolphin_dsp_jit"] = jit ? "enabled" : "disabled";
+    host->core_options["dolphin_wiimote_default_device"] = "nunchuk";
+    host->core_options["dolphin_ir_mode"] = "2"; // Wiimote pointer follows RETRO_DEVICE_POINTER (touch)
+    host->core_options["dolphin_widescreen_hack"] = "disabled";
 }
 
 void register_option_if_unset(LibretroHostInstance* host, const char* key, const char* def_val) {
@@ -708,6 +727,8 @@ int16_t RETRO_CALLCONV host_input_state(
     LibretroHostInstance* host = g_active_host;
     if (!host || !host->params.on_input_state) return 0;
 
+    // Subclassed ids ((n << 8) | base, e.g. Dolphin's Wiimote+Classic) share the base type.
+    device &= RETRO_DEVICE_MASK;
     if (device == RETRO_DEVICE_JOYPAD && id == RETRO_DEVICE_ID_JOYPAD_MASK) {
         int16_t mask = 0;
         for (unsigned bit = 0; bit < 16; ++bit) {
@@ -832,10 +853,12 @@ void emulation_thread_main(LibretroHostInstance* host) {
     }
 }
 
-/// Azahar validates its content path with stat() (FileUtil::Exists/GetSize) before opening it
-/// through the libretro VFS, so it gets a real path instead of `csvfs://`.
+/// Azahar and Dolphin validate their content path with stat() (FileUtil::Exists/GetSize,
+/// File::IsFile) before opening it through the libretro VFS, so they get a real path instead
+/// of `csvfs://`.
 bool core_needs_stat_alias(const LibretroHostInstance* host) {
-    return host->core_library_path.find("KernelCoreAzahar") != std::string::npos;
+    return host->core_library_path.find("KernelCoreAzahar") != std::string::npos ||
+           host->core_library_path.find("KernelCoreDolphin") != std::string::npos;
 }
 
 /// Creates a sparse placeholder (no allocated blocks) sized like the remote ROM under

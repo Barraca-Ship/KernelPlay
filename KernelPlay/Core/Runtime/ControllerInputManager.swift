@@ -163,7 +163,9 @@ public final class ControllerInputManager: @unchecked Sendable {
         let ptrY = pointerY
         lock.unlock()
 
-        switch device {
+        // Cores may query with a subclassed device id ((n << 8) | base, e.g. Dolphin's
+        // Wiimote+Classic); the base type is the low byte (RETRO_DEVICE_MASK).
+        switch device & 0xFF {
         case 1: // RETRO_DEVICE_JOYPAD
             if id == 256 { // RETRO_DEVICE_ID_JOYPAD_MASK
                 return Int16(truncatingIfNeeded: combinedMask & 0xFFFF)

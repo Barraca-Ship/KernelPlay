@@ -1,22 +1,79 @@
 import SwiftUI
 import UIKit
 
+/// Controller emulated on a Dolphin port. GameCube games always use `.gameCube`; Wii games
+/// pick one live (`dolphin_wiimote_default_device`, applied by the core on variable update).
+public enum DolphinControllerLayout: String, CaseIterable, Identifiable, Sendable {
+    case gameCube
+    case wiimoteNunchuk
+    case classic
+
+    public var id: String { rawValue }
+
+    /// Value of `dolphin_wiimote_default_device` for Wii games.
+    public var wiiDeviceOptionValue: String {
+        switch self {
+        case .gameCube: return "gamecube"
+        case .wiimoteNunchuk: return "nunchuk"
+        case .classic: return "classic"
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .gameCube: return "Mando GameCube"
+        case .wiimoteNunchuk: return "Wiimote + Nunchuk"
+        case .classic: return "Classic Controller"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .gameCube: return "gamecontroller"
+        case .wiimoteNunchuk: return "wand.and.rays"
+        case .classic: return "gamecontroller.fill"
+        }
+    }
+
+    public static func defaultLayout(for console: ConsoleID) -> DolphinControllerLayout {
+        console == .wii ? .wiimoteNunchuk : .gameCube
+    }
+
+    public static func choices(for console: ConsoleID) -> [DolphinControllerLayout] {
+        console == .wii ? [.wiimoteNunchuk, .classic, .gameCube] : [.gameCube]
+    }
+
+    public func next(for console: ConsoleID) -> DolphinControllerLayout {
+        let all = Self.choices(for: console)
+        guard let idx = all.firstIndex(of: self) else { return all[0] }
+        return all[(idx + 1) % all.count]
+    }
+}
+
 public struct TouchControllerOverlay: UIViewRepresentable {
     public let console: ConsoleID
+    public let dolphinLayout: DolphinControllerLayout
     public let onInput: (ControllerInputEvent) -> Void
 
-    public init(console: ConsoleID, onInput: @escaping (ControllerInputEvent) -> Void) {
+    public init(
+        console: ConsoleID,
+        dolphinLayout: DolphinControllerLayout? = nil,
+        onInput: @escaping (ControllerInputEvent) -> Void
+    ) {
         self.console = console
+        self.dolphinLayout = dolphinLayout ?? DolphinControllerLayout.defaultLayout(for: console)
         self.onInput = onInput
     }
 
     public func makeUIView(context: Context) -> MultiTouchGamepadView {
         let view = MultiTouchGamepadView(console: console, onInput: onInput)
+        view.dolphinLayout = dolphinLayout
         return view
     }
 
     public func updateUIView(_ uiView: MultiTouchGamepadView, context: Context) {
         uiView.console = console
+        uiView.dolphinLayout = dolphinLayout
         uiView.onInput = onInput
     }
 }
@@ -34,6 +91,14 @@ public final class MultiTouchGamepadView: UIView {
     public var console: ConsoleID {
         didSet {
             if oldValue != console {
+                rebuildControls()
+            }
+        }
+    }
+
+    public var dolphinLayout: DolphinControllerLayout = .gameCube {
+        didSet {
+            if oldValue != dolphinLayout {
                 rebuildControls()
             }
         }
@@ -108,9 +173,11 @@ public final class MultiTouchGamepadView: UIView {
 
         // Left D-Pad circle geometry
         let dpadSize: CGFloat = isLandscape ? 128 : 134
-        let hasStick = console == .psp || console == .threeDS
+        let isDolphin = console == .gamecube || console == .wii
+        let hasStick = console == .psp || console == .threeDS || isDolphin
         let stickSize: CGFloat = isLandscape ? 96 : 104
-        // PSP / 3DS: D-Pad and analog nub (Circle Pad) share the left half, like the handhelds.
+        // PSP / 3DS / GC / Wii: D-Pad and analog stick (Circle Pad, Control Stick, Nunchuk)
+        // share the left half.
         let dpadLift: CGFloat = hasStick ? stickSize * 0.62 : 0
         let dpadOrigin = CGPoint(x: leftPad, y: bounds.height - bottomPad - dpadSize - dpadLift)
         dpadRect = CGRect(origin: dpadOrigin, size: CGSize(width: dpadSize, height: dpadSize))
@@ -133,6 +200,20 @@ public final class MultiTouchGamepadView: UIView {
             let stickCenter = CGPoint(x: dpadRect.maxX + stickSize * 0.5 + 6,
                                       y: bounds.height - bottomPad - stickSize * 0.5)
             addAnalogStick(center: stickCenter, size: stickSize)
+        }
+
+        if isDolphin {
+            addDolphinControls(
+                layout: dolphinLayout,
+                rightCenter: CGPoint(x: rightCenterX, y: rightCenterY),
+                faceSize: faceSize,
+                leftPad: leftPad,
+                rightPad: rightPad,
+                shoulderY: max(topSafe + 24, dpadRect.minY - 52),
+                metaY: bounds.height - bottomPad - 14
+            )
+            updateVisualHighlights()
+            return
         }
 
         if console == .psp {
@@ -322,6 +403,75 @@ public final class MultiTouchGamepadView: UIView {
             layer: shape,
             textLayer: text
         ))
+    }
+
+    /// GameCube / Wii layouts. Labels follow the libretro/dolphin RetroPad binding:
+    /// - GC: A=A, B=B, X=X, Y=Y, L=L2, R=R2, Z=R1, START.
+    /// - Wiimote+Nunchuk: A=A, B=B, C=X, Z=Y, −=L1, +=R1, 1=START, 2=SELECT, Home=R3, Shake=R2.
+    /// - Classic: A/B/X/Y, L=L2, R=R2, ZL=L1, ZR=R1, +=START, −=SELECT, Home=R3.
+    private func addDolphinControls(
+        layout: DolphinControllerLayout,
+        rightCenter: CGPoint,
+        faceSize: CGFloat,
+        leftPad: CGFloat,
+        rightPad: CGFloat,
+        shoulderY: CGFloat,
+        metaY: CGFloat
+    ) {
+        let face = CGSize(width: faceSize, height: faceSize)
+        let pill = CGSize(width: 64, height: 32)
+        let wide = CGSize(width: 78, height: 32)
+        let meta = CGSize(width: 54, height: 26)
+        let cx = rightCenter.x
+        let cy = rightCenter.y
+        let midX = bounds.midX
+
+        switch layout {
+        case .gameCube:
+            let big = CGSize(width: faceSize + 14, height: faceSize + 14)
+            addButton(.a, label: "A", center: CGPoint(x: cx, y: cy), size: big, circular: true)
+            addButton(.b, label: "B", center: CGPoint(x: cx - 50, y: cy + 34), size: CGSize(width: faceSize - 8, height: faceSize - 8), circular: true)
+            addButton(.x, label: "X", center: CGPoint(x: cx + 50, y: cy - 10), size: CGSize(width: faceSize - 6, height: faceSize - 6), circular: true)
+            addButton(.y, label: "Y", center: CGPoint(x: cx - 8, y: cy - 52), size: CGSize(width: faceSize - 6, height: faceSize - 6), circular: true)
+
+            addButton(.l2, label: "L", center: CGPoint(x: leftPad + 42, y: shoulderY), size: wide, circular: false)
+            addButton(.r2, label: "R", center: CGPoint(x: bounds.width - rightPad - 42, y: shoulderY), size: wide, circular: false)
+            addButton(.r1, label: "Z", center: CGPoint(x: bounds.width - rightPad - 118, y: shoulderY), size: pill, circular: false)
+
+            addButton(.start, label: "START", center: CGPoint(x: midX, y: metaY), size: CGSize(width: 68, height: 26), circular: false)
+
+        case .wiimoteNunchuk:
+            let big = CGSize(width: faceSize + 10, height: faceSize + 10)
+            addButton(.a, label: "A", center: CGPoint(x: cx, y: cy - 22), size: big, circular: true)
+            addButton(.b, label: "B", center: CGPoint(x: cx - 52, y: cy + 30), size: face, circular: true)
+            addButton(.select, label: "2", center: CGPoint(x: cx + 46, y: cy + 40), size: CGSize(width: 40, height: 40), circular: true)
+            addButton(.start, label: "1", center: CGPoint(x: cx + 52, y: cy - 10), size: CGSize(width: 40, height: 40), circular: true)
+
+            // Nunchuk C/Z live on the left shoulder; Shake (R2) on the right.
+            addButton(.y, label: "Z", center: CGPoint(x: leftPad + 34, y: shoulderY), size: CGSize(width: 68, height: 32), circular: false)
+            addButton(.x, label: "C", center: CGPoint(x: leftPad + 110, y: shoulderY), size: pill, circular: false)
+            addButton(.r2, label: "AGITAR", center: CGPoint(x: bounds.width - rightPad - 42, y: shoulderY), size: wide, circular: false)
+
+            addButton(.l1, label: "−", center: CGPoint(x: midX - 60, y: metaY), size: meta, circular: false)
+            addButton(.r3, label: "HOME", center: CGPoint(x: midX, y: metaY), size: meta, circular: false)
+            addButton(.r1, label: "+", center: CGPoint(x: midX + 60, y: metaY), size: meta, circular: false)
+
+        case .classic:
+            let offset: CGFloat = 40
+            addButton(.x, label: "X", center: CGPoint(x: cx, y: cy - offset), size: face, circular: true)
+            addButton(.b, label: "B", center: CGPoint(x: cx, y: cy + offset), size: face, circular: true)
+            addButton(.y, label: "Y", center: CGPoint(x: cx - offset, y: cy), size: face, circular: true)
+            addButton(.a, label: "A", center: CGPoint(x: cx + offset, y: cy), size: face, circular: true)
+
+            addButton(.l2, label: "L", center: CGPoint(x: leftPad + 34, y: shoulderY), size: CGSize(width: 68, height: 32), circular: false)
+            addButton(.l1, label: "ZL", center: CGPoint(x: leftPad + 110, y: shoulderY), size: pill, circular: false)
+            addButton(.r2, label: "R", center: CGPoint(x: bounds.width - rightPad - 34, y: shoulderY), size: CGSize(width: 68, height: 32), circular: false)
+            addButton(.r1, label: "ZR", center: CGPoint(x: bounds.width - rightPad - 110, y: shoulderY), size: pill, circular: false)
+
+            addButton(.select, label: "−", center: CGPoint(x: midX - 60, y: metaY), size: meta, circular: false)
+            addButton(.r3, label: "HOME", center: CGPoint(x: midX, y: metaY), size: meta, circular: false)
+            addButton(.start, label: "+", center: CGPoint(x: midX + 60, y: metaY), size: meta, circular: false)
+        }
     }
 
     // MARK: - Simultaneous Multi-Touch Handling

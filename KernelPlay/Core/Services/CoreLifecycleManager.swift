@@ -127,20 +127,7 @@ private final class DynamicCorePlaceholderAdapter: EmulatorCoreProtocol, @unchec
     private(set) var lifecycleState: EmulatorLifecycleState = .idle
 
     init(spec: ConsoleSpec) {
-        self.capabilities = EmulatorCoreCapabilities(
-            coreIdentifier: spec.id.rawValue,
-            displayName: spec.targetCoreName,
-            frameworkName: spec.frameworkName,
-            tier: spec.tier,
-            supportedConsoles: [spec.id],
-            supportedFormats: spec.supportedFormats,
-            requiresJIT: spec.jitRequirement == .mandatory,
-            supportsSaveStates: true,
-            defaultBlockSizeBytes: spec.defaultBlockSizeBytes,
-            maxRamBufferBytes: spec.maxRamBufferBytes,
-            canUnloadCleanly: spec.canUnloadCleanly,
-            minimumRAMBytes: UInt64(spec.minimumRAMGB) * 1_073_741_824
-        )
+        self.capabilities = EmulatorCoreCapabilities(spec: spec)
     }
 
     func prepare(context: CoreLaunchContext) async throws {

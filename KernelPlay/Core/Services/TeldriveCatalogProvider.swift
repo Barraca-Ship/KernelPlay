@@ -228,7 +228,7 @@ public actor TeldriveCatalogProvider {
                     }
 
                     guard let console = inferredConsole else { continue }
-                    let validation = ROMFormatValidator.validate(format: ext, for: console)
+                    let validation = ROMFormatValidator.validate(fileName: item.name, format: ext, for: console)
                     guard validation.isValid else {
                         rejected.append(TeldriveRejectedEntry(
                             fileName: item.name,

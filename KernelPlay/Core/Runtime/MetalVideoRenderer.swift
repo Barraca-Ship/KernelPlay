@@ -350,11 +350,12 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         guard let texture else { return }
 
         let region = MTLRegionMake2D(0, 0, width, height)
-        switch Int32(pixelFormat) {
-        case KP_PIXEL_FORMAT_XRGB8888:
+        // Anonymous C enum constants import as Int; normalize so the match compiles either way.
+        switch pixelFormat {
+        case UInt32(KP_PIXEL_FORMAT_XRGB8888):
             texture.replace(region: region, mipmapLevel: 0, withBytes: data, bytesPerRow: pitch)
 
-        case KP_PIXEL_FORMAT_RGB565:
+        case UInt32(KP_PIXEL_FORMAT_RGB565):
             convert16BitLocked(src: data, width: width, height: height, pitch: pitch, lut: Self.rgb565LUT)
             scratchBGRA.withUnsafeBytes { rawBuf in
                 if let base = rawBuf.baseAddress {

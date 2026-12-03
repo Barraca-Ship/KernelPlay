@@ -96,9 +96,9 @@ public struct ConsoleSpec: Identifiable, Hashable, Sendable {
             displayName: "Nintendo Wii",
             shortName: "Wii",
             tier: .tier2,
-            targetCoreName: "DolphiniOS (Dolphin C++)",
+            targetCoreName: "Dolphin (libretro/dolphin, Vulkan/MoltenVK)",
             frameworkName: "KernelCoreDolphin.framework",
-            ioHookDescription: "Subclase DiscIO::BlobReader",
+            ioHookDescription: "DiscIO::BlobReader sobre DirectIOFile → libretro VFS v4 (CloudStream)",
             jitRequirement: .mandatory,
             minimumRAMGB: 4,
             supportedFormats: ["iso", "rvz", "wbfs", "gcz"],
@@ -113,9 +113,9 @@ public struct ConsoleSpec: Identifiable, Hashable, Sendable {
             displayName: "Nintendo GameCube",
             shortName: "GameCube",
             tier: .tier2,
-            targetCoreName: "DolphiniOS (Dolphin C++)",
+            targetCoreName: "Dolphin (libretro/dolphin, Vulkan/MoltenVK)",
             frameworkName: "KernelCoreDolphin.framework",
-            ioHookDescription: "Subclase DiscIO::BlobReader",
+            ioHookDescription: "DiscIO::BlobReader sobre DirectIOFile → libretro VFS v4 (CloudStream)",
             jitRequirement: .mandatory,
             minimumRAMGB: 4,
             supportedFormats: ["iso", "rvz", "gcz"],
@@ -304,6 +304,24 @@ public enum ROMFormatValidator {
             "cia": "Los .cia son paquetes de instalación para la NAND de la 3DS, no imágenes arrancables. Conviértelo a .zcci o .cci descifrado."
         ]
     ]
+
+    /// NKit images (`*.nkit.iso`, `*.nkit.gcz`) strip padding/update partitions and must be
+    /// rebuilt before Dolphin can read them; their real extension is still iso/gcz, so the
+    /// check needs the file name.
+    public static let nkitExplanation =
+        "Las imágenes NKit (.nkit.iso / .nkit.gcz) están recortadas y Dolphin no puede leerlas por bloques. Restáuralas a .iso con NKit o conviértelas a .rvz."
+
+    public static func isNKitImage(fileName: String) -> Bool {
+        fileName.lowercased().contains(".nkit.")
+    }
+
+    /// Validates using the file name too (catches NKit images, whose extension is iso/gcz).
+    public static func validate(fileName: String, format rawFormat: String, for consoleID: ConsoleID) -> FormatValidationResult {
+        if (consoleID == .gamecube || consoleID == .wii), isNKitImage(fileName: fileName) {
+            return .rejectedSolidCompression(format: "nkit.iso", explanation: nkitExplanation)
+        }
+        return validate(format: rawFormat, for: consoleID)
+    }
 
     public static func validate(format rawFormat: String, for consoleID: ConsoleID) -> FormatValidationResult {
         let normalized = rawFormat
