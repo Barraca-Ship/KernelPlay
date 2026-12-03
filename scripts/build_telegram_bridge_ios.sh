@@ -4,6 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BRIDGE_DIR="$ROOT_DIR/Modules/TelegramMTProtoBridge"
 OUT_ROOT="${1:-$ROOT_DIR/build/Telegram}"
+# Resolve to an absolute path: the script cd's into BRIDGE_DIR before writing outputs.
+mkdir -p "$OUT_ROOT"
+OUT_ROOT="$(cd "$OUT_ROOT" && pwd)"
 XCFRAMEWORK_PATH="$OUT_ROOT/KernelTelegramBridge.xcframework"
 STAMP_FILE="$OUT_ROOT/.kernel-tg-sha"
 
