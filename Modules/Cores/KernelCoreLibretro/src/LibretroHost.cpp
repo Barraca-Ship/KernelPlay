@@ -940,7 +940,7 @@ void core_stop(KPEmulatorCoreHandle instance) {
 void core_destroy(KPEmulatorCoreHandle instance) {
     auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
     if (!host) return;
-    core_stop(host);
+    core_stop(instance);
     delete host;
 }
 
