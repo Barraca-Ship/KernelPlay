@@ -142,6 +142,26 @@ jobs:
       - name: Build & Verify KernelCoreDolphin (OatmealDome/dolphin-ios, CloudBlobReader + Vulkan)
         run: bash scripts/build_dolphin_ios.sh build/Cores/iphoneos build/CoreSources
 
+      - name: Cache KernelCoreMeloVertex (arm64, NativeAOT)
+        id: melo-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/Cores/iphoneos/KernelCoreMeloVertex.framework
+            build/Cores/iphoneos/MeloVertexRyujinx.framework
+            build/Cores/iphoneos/SDL2.framework
+            build/Cores/iphoneos/BreakpointJIT.framework
+          key: ios-arm64-v1-KernelCoreMeloVertex-fcd0dc995d3c-${{ hashFiles('scripts/build_melovertex_ios.sh', 'Modules/Cores/KernelCoreMeloVertex/**', 'Modules/CloudStreamVFS/include/cloud_stream_vfs.h', 'Modules/CoreAdapters/include/kernel_core_abi.h') }}
+
+      - name: Setup .NET 8 (MeloVertex NativeAOT)
+        if: steps.melo-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build & Verify KernelCoreMeloVertex (VertexSelection/MeloVertex, CloudCircularStorage + MoltenVK)
+        run: bash scripts/build_melovertex_ios.sh build/Cores/iphoneos build/CoreSources
+
       - name: Select Available iPhone Simulator
         id: sim
         run: |
@@ -197,11 +217,15 @@ jobs:
           cp -R build/Cores/iphoneos/KernelCorePPSSPP.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/KernelCoreAzahar.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/KernelCoreDolphin.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/KernelCoreMeloVertex.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/MeloVertexRyujinx.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/SDL2.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/BreakpointJIT.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/MoltenVK/MoltenVK.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           rm -f build/ipa_stage/Payload/KernelPlay.app/Frameworks/*.framework/.kernel-core-sha
 
           echo "=== Verifying Embedded arm64 Frameworks in KernelPlay.app/Frameworks ==="
-          for fw in KernelCoreLibretro CoreMGBA CorePCSXReARMed CoreSnes9x CoreMelonDS KernelCorePPSSPP KernelCoreAzahar KernelCoreDolphin MoltenVK; do
+          for fw in KernelCoreLibretro CoreMGBA CorePCSXReARMed CoreSnes9x CoreMelonDS KernelCorePPSSPP KernelCoreAzahar KernelCoreDolphin KernelCoreMeloVertex MeloVertexRyujinx SDL2 BreakpointJIT MoltenVK; do
             BIN="build/ipa_stage/Payload/KernelPlay.app/Frameworks/${fw}.framework/${fw}"
             test -f "$BIN"
             LIPO_OUT="$(lipo -info "$BIN")"

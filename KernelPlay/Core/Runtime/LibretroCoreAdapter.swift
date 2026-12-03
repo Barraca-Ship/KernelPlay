@@ -79,7 +79,7 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
     }
 
     public var usesDirectMetalSurface: Bool {
-        capabilities.spec.id == .gamecube || capabilities.spec.id == .wii
+        capabilities.spec.id == .gamecube || capabilities.spec.id == .wii || capabilities.spec.id == .switch
     }
 
     @MainActor
@@ -456,6 +456,8 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             return "KernelCoreAzahar.framework"
         case .gamecube, .wii:
             return "KernelCoreDolphin.framework"
+        case .switch:
+            return "KernelCoreMeloVertex.framework"
         default:
             return "CoreMGBA.framework"
         }

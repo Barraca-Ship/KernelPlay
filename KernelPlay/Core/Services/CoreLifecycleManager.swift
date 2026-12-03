@@ -45,6 +45,13 @@ public final class CoreLifecycleManager {
 
     /// Ensures only one core exists at a time: unloads any prior core (calling `dlclose` when supported)
     /// before dynamically opening the isolated `.framework` for `consoleID`.
+    /// Frameworks exporting `kp_create_emulator_core` (kernel_core_abi.h), driven by `LibretroCoreAdapter`.
+    private static let kernelABIFrameworks: Set<String> = [
+        "KernelCoreLibretro.framework",
+        "KernelCoreDolphin.framework",
+        "KernelCoreMeloVertex.framework",
+    ]
+
     public func loadCore(for consoleID: ConsoleID) async throws -> any EmulatorCoreProtocol {
         if activeConsole == consoleID, let existing = activeCore {
             return existing
@@ -67,7 +74,7 @@ public final class CoreLifecycleManager {
             }
             activeDlopenHandle = handle
 
-            if spec.frameworkName == "KernelCoreLibretro.framework" || spec.frameworkName == "KernelCoreDolphin.framework" {
+            if Self.kernelABIFrameworks.contains(spec.frameworkName) {
                 guard let sym = dlsym(handle, "kp_create_emulator_core") else {
                     dlclose(handle)
                     activeDlopenHandle = nil
@@ -87,7 +94,7 @@ public final class CoreLifecycleManager {
             if !spec.canUnloadCleanly {
                 nonUnloadableResidentFrameworks.insert(spec.frameworkName)
             }
-        } else if spec.frameworkName == "KernelCoreLibretro.framework" || spec.frameworkName == "KernelCoreDolphin.framework" {
+        } else if Self.kernelABIFrameworks.contains(spec.frameworkName) {
             throw EmulatorCoreError.dynamicFrameworkLoadFailed(
                 framework: spec.frameworkName,
                 reason: "Framework \(spec.frameworkName) no encontrado en Frameworks."

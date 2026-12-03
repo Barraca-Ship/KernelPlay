@@ -60,12 +60,12 @@ public struct SystemKeyRequirement: Identifiable, Hashable, Codable, Sendable {
             id: "switch-firmware",
             consoleID: .switch,
             category: .firmware,
-            displayName: "Switch Firmware (.nca / paquete)",
-            expectedFileNames: ["firmware.nca", "boot.nca"],
-            allowedExtensions: ["nca", "bin"],
+            displayName: "Switch Firmware (.zip)",
+            expectedFileNames: ["firmware.zip"],
+            allowedExtensions: ["zip"],
             isMandatory: true,
             minimumByteCount: 65_536,
-            helpSummary: "Módulos NCA del firmware del sistema dumpeados de tu Switch (se validan localmente)."
+            helpSummary: "Paquete .zip con los NCA del firmware dumpeado de tu Switch; MeloVertex lo instala en el primer arranque."
         ),
         SystemKeyRequirement(
             id: "3ds-aes-keys",

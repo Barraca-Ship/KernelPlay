@@ -97,7 +97,7 @@ public final class SystemFilesManager {
             }
         }
 
-        guard let data = try? Data(contentsOf: sourceURL) else {
+        guard let data = try? Data(contentsOf: sourceURL, options: .alwaysMapped) else {
             throw SystemFileValidationError.unreadableFile
         }
 
@@ -175,6 +175,12 @@ public final class SystemFilesManager {
             return "BIOS verificada (\(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)))"
 
         case .firmware:
+            if requirement.allowedExtensions == ["zip"] {
+                guard data.starts(with: [0x50, 0x4B, 0x03, 0x04]) else {
+                    throw SystemFileValidationError.invalidKeyFileSyntax("El firmware debe ser un archivo .zip (cabecera PK).")
+                }
+                return "Paquete de firmware .zip verificado (\(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)))"
+            }
             return "Módulo de firmware verificado (\(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)))"
         }
     }
