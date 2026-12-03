@@ -1085,8 +1085,7 @@ int32_t core_start(KPEmulatorCoreHandle instance) {
 
     if (host->hw_render_requested) {
         if (!host->vulkan || !host->vulkan->init()) {
-            std::fprintf(stderr, "[KernelLibretro] Vulkan (MoltenVK) init failed: %s
-",
+            std::fprintf(stderr, "[KernelLibretro] Vulkan (MoltenVK) init failed: %s\n",
                          host->vulkan ? host->vulkan->last_error() : "no frontend");
             std::lock_guard<std::mutex> core_lock(host->core_mutex);
             cleanup_loaded_core_locked(host);
