@@ -777,14 +777,14 @@ bool read_rom_to_memory(LibretroHostInstance* host) {
 }
 
 int32_t core_attach_metal_layer(KPEmulatorCoreHandle instance, void* metal_layer) {
-    auto* host = static_cast<LibretroHostInstance*>(instance);
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
     if (!host) return -1;
     host->params.metal_layer = metal_layer;
     return 0;
 }
 
 int32_t core_start(KPEmulatorCoreHandle instance) {
-    auto* host = static_cast<LibretroHostInstance*>(instance);
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
     if (!host) return -1;
     if (host->running.load()) return 0;
 
@@ -885,7 +885,7 @@ int32_t core_start(KPEmulatorCoreHandle instance) {
 }
 
 void core_pause(KPEmulatorCoreHandle instance) {
-    auto* host = static_cast<LibretroHostInstance*>(instance);
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
     if (!host || !host->running.load()) return;
 
     {
@@ -899,7 +899,7 @@ void core_pause(KPEmulatorCoreHandle instance) {
 }
 
 void core_resume(KPEmulatorCoreHandle instance) {
-    auto* host = static_cast<LibretroHostInstance*>(instance);
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
     if (!host || !host->running.load()) return;
 
     {
@@ -910,7 +910,7 @@ void core_resume(KPEmulatorCoreHandle instance) {
 }
 
 void core_stop(KPEmulatorCoreHandle instance) {
-    auto* host = static_cast<LibretroHostInstance*>(instance);
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
     if (!host) return;
 
     {
@@ -938,14 +938,14 @@ void core_stop(KPEmulatorCoreHandle instance) {
 }
 
 void core_destroy(KPEmulatorCoreHandle instance) {
-    auto* host = static_cast<LibretroHostInstance*>(instance);
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
     if (!host) return;
     core_stop(host);
     delete host;
 }
 
 int32_t core_save_state(KPEmulatorCoreHandle instance, const char* path) {
-    auto* host = static_cast<LibretroHostInstance*>(instance);
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
     if (!host || !path || !host->game_loaded) return -1;
 
     std::lock_guard<std::mutex> core_lock(host->core_mutex);
@@ -983,7 +983,7 @@ int32_t core_save_state(KPEmulatorCoreHandle instance, const char* path) {
 }
 
 int32_t core_load_state(KPEmulatorCoreHandle instance, const char* path) {
-    auto* host = static_cast<LibretroHostInstance*>(instance);
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
     if (!host || !path || !host->game_loaded) return -1;
 
     std::error_code ec;
@@ -1007,7 +1007,7 @@ int32_t core_load_state(KPEmulatorCoreHandle instance, const char* path) {
 }
 
 int32_t core_save_sram(KPEmulatorCoreHandle instance) {
-    auto* host = static_cast<LibretroHostInstance*>(instance);
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
     if (!host || !host->game_loaded) return 0;
 
     std::lock_guard<std::mutex> core_lock(host->core_mutex);
@@ -1015,13 +1015,13 @@ int32_t core_save_sram(KPEmulatorCoreHandle instance) {
 }
 
 double core_get_current_fps(KPEmulatorCoreHandle instance) {
-    const auto* host = static_cast<const LibretroHostInstance*>(instance);
+    const auto* host = reinterpret_cast<const LibretroHostInstance*>(instance);
     if (!host) return 0.0;
     return host->current_fps.load();
 }
 
 void core_set_core_option(KPEmulatorCoreHandle instance, const char* key, const char* value) {
-    auto* host = static_cast<LibretroHostInstance*>(instance);
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
     if (!host || !key || !value) return;
     {
         std::lock_guard<std::mutex> opt_lock(host->options_mutex);
@@ -1057,7 +1057,7 @@ int32_t kp_create_emulator_core(
     host->fallback_system_dir = params->fallback_system_dir ? params->fallback_system_dir : "";
     host->shader_cache_dir = params->shader_cache_dir ? params->shader_cache_dir : "";
 
-    out_vtable->instance = host;
+    out_vtable->instance = reinterpret_cast<KPEmulatorCoreHandle>(host);
     out_vtable->attach_metal_layer = &core_attach_metal_layer;
     out_vtable->start = &core_start;
     out_vtable->pause = &core_pause;
