@@ -10,6 +10,8 @@ struct KernelPlayApp: App {
     @State private var settingsStore = AppSettingsStore.shared
     @State private var coreLifecycleManager = CoreLifecycleManager.shared
     @State private var memoryDietManager = MemoryDietManager.shared
+    @State private var playHistoryStore = PlayHistoryStore.shared
+    @State private var milestoneEngine = MilestoneEngine.shared
 
     init() {
         StorageLayout.ensurePersistentDirectoriesExist()
@@ -27,7 +29,10 @@ struct KernelPlayApp: App {
                 .environment(settingsStore)
                 .environment(coreLifecycleManager)
                 .environment(memoryDietManager)
+                .environment(playHistoryStore)
+                .environment(milestoneEngine)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+                    playHistoryStore.endSession()
                     _ = StorageLayout.purgeAllResidualStreamCaches()
                 }
         }

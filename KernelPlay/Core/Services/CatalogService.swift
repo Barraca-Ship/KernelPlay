@@ -98,18 +98,15 @@ public final class CatalogService {
     public private(set) var validationSummary: CatalogValidationSummary = .inspect([])
     public private(set) var isSyncing: Bool = false
     public private(set) var lastSyncError: String?
-    public private(set) var lastPlayedTimestamps: [String: Date] = [:]
     private var gameCredentials: [String: StreamAuthCredential] = [:]
     private var gameSourceProfiles: [String: StreamSourceProfile] = [:]
 
     private let sourcesURL: URL
-    private let historyURL: URL
     private let catalogCacheGamesURL: URL
 
     private init() {
         StorageLayout.ensurePersistentDirectoriesExist()
         self.sourcesURL = StorageLayout.appDataDirectory.appendingPathComponent("catalog_sources.json")
-        self.historyURL = StorageLayout.appDataDirectory.appendingPathComponent("play_history.json")
         self.catalogCacheGamesURL = StorageLayout.catalogCacheDirectory.appendingPathComponent("catalog_games.json")
         loadPersistedState()
         loadInitialCatalog()
@@ -143,38 +140,12 @@ public final class CatalogService {
         return game.id.hasPrefix("teldrive-") ? .teldrive : .standard
     }
 
-    public var heroGames: [Game] {
-        let prioritizedIDs = [
-            "switch-01007EF00011E000",
-            "gamecube-GM8E01",
-            "psp-ULUS10509",
-            "switch-0100000000010000",
-            "ps1-SLUS00707"
-        ]
-        let byID = Dictionary(uniqueKeysWithValues: games.map { ($0.id, $0) })
-        let matched = prioritizedIDs.compactMap { byID[$0] }
-        return matched.isEmpty ? Array(games.prefix(5)) : matched
-    }
-
     public func games(for consoleID: ConsoleID) -> [Game] {
         games.filter { $0.console == consoleID }
     }
 
-    public func lastPlayedRelativeString(for gameID: String) -> String? {
-        guard let date = lastPlayedTimestamps[gameID] else { return nil }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "es_ES")
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: date, relativeTo: .now)
-    }
-
-    public func markPlayed(gameID: String) {
-        lastPlayedTimestamps[gameID] = .now
-        if let data = try? JSONEncoder().encode(lastPlayedTimestamps) {
-            try? data.write(to: historyURL, options: .atomic)
-        }
-    }
-
+    /// Restores the last synced catalog of the user's own sources. With no enabled source the
+    /// library is empty: the app ships no demo games.
     public func loadInitialCatalog() {
         if sources.contains(where: \.isEnabled),
            let cachedData = try? Data(contentsOf: catalogCacheGamesURL),
@@ -182,23 +153,11 @@ public final class CatalogService {
            !cachedGames.isEmpty {
             self.games = cachedGames
             self.validationSummary = CatalogValidationSummary.inspect(cachedGames)
-            seedInitialPlayHistoryIfNeeded()
             return
         }
 
-        if let bundleURL = Bundle.main.url(forResource: "SampleCatalog", withExtension: "json"),
-           let data = try? Data(contentsOf: bundleURL),
-           let manifest = try? JSONDecoder().decode(CatalogManifest.self, from: data) {
-            self.games = manifest.games
-            self.validationSummary = CatalogValidationSummary.inspect(manifest.games)
-            seedInitialPlayHistoryIfNeeded()
-            return
-        }
-
-        // Embedded fallback for SwiftUI Xcode Previews when Bundle.main does not include Resources
-        self.games = Self.previewMockGames
-        self.validationSummary = CatalogValidationSummary.inspect(self.games)
-        seedInitialPlayHistoryIfNeeded()
+        self.games = []
+        self.validationSummary = CatalogValidationSummary.inspect([])
     }
 
     public func addRemoteSource(name: String, manifestURL: URL, authType: SourceAuthType, secret: String?) async {
@@ -442,20 +401,10 @@ public final class CatalogService {
         }
     }
 
-    private func seedInitialPlayHistoryIfNeeded() {
-        guard lastPlayedTimestamps.isEmpty else { return }
-        lastPlayedTimestamps["switch-01007EF00011E000"] = Date().addingTimeInterval(-7200)
-        lastPlayedTimestamps["gamecube-GM8E01"] = Date().addingTimeInterval(-86_400)
-    }
-
     private func loadPersistedState() {
         if let data = try? Data(contentsOf: sourcesURL),
            let decoded = try? JSONDecoder().decode([CatalogSource].self, from: data) {
             sources = decoded
-        }
-        if let data = try? Data(contentsOf: historyURL),
-           let decoded = try? JSONDecoder().decode([String: Date].self, from: data) {
-            lastPlayedTimestamps = decoded
         }
     }
 
@@ -464,104 +413,4 @@ public final class CatalogService {
             try? data.write(to: sourcesURL, options: .atomic)
         }
     }
-
-    public static let previewMockGames: [Game] = [
-        Game(
-            id: "switch-01007EF00011E000",
-            title: "The Legend of Zelda: Breath of the Wild",
-            console: .switch,
-            releaseDate: "2017-03-03",
-            synopsis: "Despierta tras cien años de letargo en un reino de Hyrule devastado y explora un mundo abierto sin fronteras escalando montañas y resolviendo santuarios ancestrales.",
-            coverUrl: URL(string: "kernel-mock://cover/botw")!,
-            backdropUrl: URL(string: "kernel-mock://backdrop/botw")!,
-            trailerUrl: URL(string: "https://example.com/trailers/botw.mp4"),
-            romUrl: URL(string: "https://cloud.example.invalid/roms/switch/botw.xci")!,
-            format: "xci",
-            fileSizeBytes: 14_415_732_736,
-            requiresJIT: true,
-            genres: ["Aventura", "Mundo abierto", "Acción"],
-            developer: "Nintendo EPD",
-            estimatedPlaytimeHours: 95
-        ),
-        Game(
-            id: "switch-0100000000010000",
-            title: "Super Mario Odyssey",
-            console: .switch,
-            releaseDate: "2017-10-27",
-            synopsis: "Embárcate con Mario y Cappy en un viaje alrededor del mundo a bordo de la nave Odyssey para rescatar a la Princesa Peach.",
-            coverUrl: URL(string: "kernel-mock://cover/odyssey")!,
-            backdropUrl: URL(string: "kernel-mock://backdrop/odyssey")!,
-            romUrl: URL(string: "https://cloud.example.invalid/roms/switch/odyssey.nsp")!,
-            format: "nsp",
-            fileSizeBytes: 6_120_328_396,
-            requiresJIT: true,
-            genres: ["Plataformas", "Aventura"],
-            developer: "Nintendo EPD",
-            estimatedPlaytimeHours: 26
-        ),
-        Game(
-            id: "gamecube-GM8E01",
-            title: "Metroid Prime",
-            console: .gamecube,
-            releaseDate: "2002-11-17",
-            synopsis: "Explora en primera persona los ecosistemas hostiles y las ruinas Chozo del planeta Tallon IV mientras investigas el Phazon.",
-            coverUrl: URL(string: "kernel-mock://cover/metroidprime")!,
-            backdropUrl: URL(string: "kernel-mock://backdrop/metroidprime")!,
-            romUrl: URL(string: "https://cloud.example.invalid/roms/gc/metroid_prime.rvz")!,
-            format: "rvz",
-            fileSizeBytes: 1_449_551_462,
-            requiresJIT: true,
-            genres: ["Aventura", "Sci-Fi"],
-            developer: "Retro Studios",
-            estimatedPlaytimeHours: 16
-        ),
-        Game(
-            id: "psp-ULUS10509",
-            title: "Metal Gear Solid: Peace Walker",
-            console: .psp,
-            releaseDate: "2010-06-08",
-            synopsis: "Dirige a los Militaires Sans Frontières en la Costa Rica de 1974 mediante infiltración táctica y construcción de Mother Base.",
-            coverUrl: URL(string: "kernel-mock://cover/peacewalker")!,
-            backdropUrl: URL(string: "kernel-mock://backdrop/peacewalker")!,
-            romUrl: URL(string: "https://cloud.example.invalid/roms/psp/mgs_pw.cso")!,
-            format: "cso",
-            fileSizeBytes: 1_524_629_504,
-            requiresJIT: false,
-            genres: ["Sigilo", "Acción", "Multijugador"],
-            developer: "Kojima Productions",
-            estimatedPlaytimeHours: 35
-        ),
-        Game(
-            id: "ps1-SLUS00707",
-            title: "Chrono Cross",
-            console: .ps1,
-            releaseDate: "2000-08-15",
-            synopsis: "Cruza entre dos realidades paralelas en el archipiélago de El Nido para descubrir el origen de Serge y reclutar más de 40 aliados.",
-            coverUrl: URL(string: "kernel-mock://cover/chronocross")!,
-            backdropUrl: URL(string: "kernel-mock://backdrop/chronocross")!,
-            romUrl: URL(string: "https://cloud.example.invalid/roms/ps1/chrono_cross.chd")!,
-            format: "chd",
-            fileSizeBytes: 924_844_032,
-            requiresJIT: false,
-            genres: ["JRPG", "Clásico"],
-            developer: "Square",
-            estimatedPlaytimeHours: 40
-        ),
-        Game(
-            id: "snes-CT",
-            title: "Chrono Trigger",
-            console: .snes,
-            releaseDate: "1995-08-11",
-            synopsis: "Viaja desde la prehistoria hasta el fin de los tiempos con Crono y su grupo para impedir la destrucción del planeta por Lavos.",
-            coverUrl: URL(string: "kernel-mock://cover/chronotrigger")!,
-            backdropUrl: URL(string: "kernel-mock://backdrop/chronotrigger")!,
-            romUrl: URL(string: "https://cloud.example.invalid/roms/snes/chrono_trigger.sfc")!,
-            format: "sfc",
-            fileSizeBytes: 4_194_304,
-            requiresJIT: false,
-            genres: ["JRPG", "Clásico"],
-            developer: "Square",
-            estimatedPlaytimeHours: 25
-        )
-    ]
 }

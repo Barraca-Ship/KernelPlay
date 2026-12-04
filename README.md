@@ -7,7 +7,7 @@
 - Contratos principales: `EmulatorCoreProtocol`, `StreamVFSProtocol` y esquema de estado JIT/caché (`RuntimeStateModels`).
 - Modelos y validación de formatos (`Console`, `Game`, `GameCollection`, `CatalogManifest`, `SystemKeyRequirement`), bloqueando compresión sólida (`.zip`, `.rar`, `.7z`, `.nsz`) en streaming.
 - Design System inspirado en Kernel (`KernelTheme`, `ColorExtractor` con CoreImage, `ArtworkImageLoader` con purga ante memory warning).
-- Vistas completas SwiftUI: `DiscoverView`, `ConsolesView`, `SearchView`, `CollectionsView`, `GameDetailView`, `SettingsView`, `SystemFilesView` (`UIDocumentPickerViewController`) y `GameSessionView` (preflight + overlay de pausa con telemetría).
+- Vistas completas SwiftUI: `HomeView` (Inicio: continuar, historias por terminar, añadidos), `ConsolesView` + `ConsoleHubView`, `LibraryGridView`, `AchievementsView` (hitos KernelPlay), `SearchView`, `CollectionsView`, `GameDetailView`, `SettingsView`, `SystemFilesView` (`UIDocumentPickerViewController`) y `GameSessionView` (preflight + overlay de pausa con telemetría).
 
 ## Cómo generar el proyecto Xcode en macOS
 ```bash

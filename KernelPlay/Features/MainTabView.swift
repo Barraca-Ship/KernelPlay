@@ -2,15 +2,19 @@ import SwiftUI
 import UIKit
 
 public enum KernelTab: Hashable {
-    case discover
+    case home
     case consoles
-    case search
+    case achievements
     case collections
+    case search
 }
 
 @MainActor
 public struct MainTabView: View {
-    @State private var selectedTab: KernelTab = .discover
+    @State private var selectedTab: KernelTab = .home
+    @Environment(CatalogService.self) private var catalogService
+    @Environment(PlayHistoryStore.self) private var history
+    @Environment(MilestoneEngine.self) private var milestones
 
     public init() {
         let appearance = UITabBarAppearance()
@@ -41,11 +45,11 @@ public struct MainTabView: View {
 
     public var body: some View {
         TabView(selection: $selectedTab) {
-            DiscoverView()
+            HomeView()
                 .tabItem {
-                    Label("Descubrir", systemImage: "sparkles")
+                    Label("Inicio", systemImage: "house.fill")
                 }
-                .tag(KernelTab.discover)
+                .tag(KernelTab.home)
 
             ConsolesView()
                 .tabItem {
@@ -53,17 +57,30 @@ public struct MainTabView: View {
                 }
                 .tag(KernelTab.consoles)
 
-            SearchView()
+            AchievementsView()
                 .tabItem {
-                    Label("Buscar", systemImage: "magnifyingglass")
+                    Label("Logros", systemImage: "trophy.fill")
                 }
-                .tag(KernelTab.search)
+                .tag(KernelTab.achievements)
 
             CollectionsView()
                 .tabItem {
                     Label("Colecciones", systemImage: "rectangle.stack.fill")
                 }
                 .tag(KernelTab.collections)
+
+            SearchView()
+                .tabItem {
+                    Label("Buscar", systemImage: "magnifyingglass")
+                }
+                .tag(KernelTab.search)
+        }
+        .overlay {
+            AchievementToastOverlay()
+        }
+        .task(id: catalogService.games.count) {
+            history.noteCatalog(catalogService.games)
+            milestones.evaluate(history: history)
         }
         .tint(.white)
         .preferredColorScheme(.dark)

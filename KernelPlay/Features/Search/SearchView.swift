@@ -22,11 +22,7 @@ public struct SearchView: View {
                 return false
             }
             guard !trimmed.isEmpty else { return true }
-            return game.title.localizedCaseInsensitiveContains(trimmed)
-                || game.consoleSpec.displayName.localizedCaseInsensitiveContains(trimmed)
-                || game.consoleSpec.shortName.localizedCaseInsensitiveContains(trimmed)
-                || (game.developer?.localizedCaseInsensitiveContains(trimmed) ?? false)
-                || game.genres.contains(where: { $0.localizedCaseInsensitiveContains(trimmed) })
+            return game.matchesSearch(trimmed)
                 || game.format.localizedCaseInsensitiveContains(trimmed)
         }
     }
@@ -96,9 +92,7 @@ public struct SearchView: View {
             }
             .background(KernelTheme.oledBackground.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: Game.self) { game in
-                GameDetailView(game: game, backTitle: "Buscar")
-            }
+            .kernelBrowseDestinations(backTitle: "Buscar")
             .sheet(isPresented: $showSettingsSheet) {
                 NavigationStack {
                     SettingsView()

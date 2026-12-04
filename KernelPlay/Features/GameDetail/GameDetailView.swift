@@ -11,9 +11,14 @@ public struct GameDetailView: View {
     @Environment(JITDetector.self) private var jitDetector
     @Environment(CoreLifecycleManager.self) private var coreLifecycleManager
     @Environment(MemoryDietManager.self) private var memoryDietManager
+    @Environment(PlayHistoryStore.self) private var history
+    @Environment(MilestoneEngine.self) private var milestones
 
     let game: Game
     let backTitle: String
+    /// Starts the play preflight as soon as the page appears (Home "Continuar").
+    let autoStart: Bool
+    @State private var didAutoStart = false
 
     @State private var extractedPalette: ExtractedColorPalette = .neutralFallback
     @State private var isSynopsisExpanded = false
@@ -30,9 +35,10 @@ public struct GameDetailView: View {
     @State private var pendingCoreSwitchAdvisory: CoreSwitchAdvisory? = nil
     @State private var launchGameSession = false
 
-    public init(game: Game, backTitle: String = "Descubrir") {
+    public init(game: Game, backTitle: String = "Inicio", autoStart: Bool = false) {
         self.game = game
         self.backTitle = backTitle
+        self.autoStart = autoStart
     }
 
     private var readiness: CoreReadinessState {
@@ -73,7 +79,10 @@ public struct GameDetailView: View {
                     synopsisAndMetadataBlock
                     primaryActionsRow
                     secondaryPillsRow
+                    playProgressBlock
                     screenshotsGallery
+                    gameMilestonesBlock
+                    moreFromConsoleRow
                 }
                 .padding(.bottom, 44)
             }
@@ -141,6 +150,10 @@ public struct GameDetailView: View {
         }
         .task(id: game.id) {
             jitDetector.refresh()
+            if autoStart && !didAutoStart {
+                didAutoStart = true
+                handlePlayTapped()
+            }
         }
     }
 
@@ -402,6 +415,116 @@ public struct GameDetailView: View {
         .padding(.top, 14)
     }
 
+    // MARK: - Player Progress
+
+    /// "Tu progreso": real local play time, sessions, last session and a status the player can set.
+    private var playProgressBlock: some View {
+        let record = history.record(for: game.id)
+        let status = history.status(for: game)
+        let accent = Color(hex: game.consoleSpec.accentHex)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Tu progreso")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(KernelTheme.primaryText)
+                Spacer()
+                Menu {
+                    ForEach(GamePlayStatus.selectable) { option in
+                        Button {
+                            history.setStatus(option, for: game)
+                            milestones.evaluate(history: history, gameTitles: [game.id: game.title])
+                        } label: {
+                            Label(option.label, systemImage: option.symbolName)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: status.symbolName)
+                        Text(status.label)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(KernelTheme.primaryText)
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(Capsule().fill(accent.opacity(0.22)))
+                }
+            }
+
+            HStack(spacing: 10) {
+                StatChip(
+                    value: PlayHistoryStore.formattedPlaytime(history.totalSeconds(for: game.id)),
+                    label: "Tiempo jugado",
+                    symbolName: "clock.fill",
+                    tint: accent
+                )
+                StatChip(
+                    value: "\(record?.sessionCount ?? 0)",
+                    label: "Sesiones",
+                    symbolName: "arrow.clockwise",
+                    tint: accent
+                )
+                StatChip(
+                    value: history.lastPlayedRelativeString(for: game.id) ?? "Nunca",
+                    label: "Última partida",
+                    symbolName: "calendar",
+                    tint: accent
+                )
+            }
+
+            if let progress = game.estimatedProgress(history: history), let hours = game.estimatedPlaytimeHours {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: progress)
+                        .tint(accent)
+                    Text("≈\(Int(progress * 100))% según tu tiempo de juego (la historia dura unas \(hours) h)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(KernelTheme.secondaryText)
+                }
+            }
+        }
+        .padding(.horizontal, KernelTheme.horizontalPadding)
+        .padding(.top, 26)
+    }
+
+    private var gameMilestonesBlock: some View {
+        let list = milestones.gameMilestones(for: game)
+        let context = milestones.context(history: history)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Hitos del juego")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(KernelTheme.primaryText)
+            ForEach(list) { milestone in
+                MilestoneRow(
+                    milestone: milestone,
+                    unlockedAt: milestones.unlocked[milestone.id],
+                    progress: milestone.progress(in: context)
+                )
+            }
+        }
+        .padding(.horizontal, KernelTheme.horizontalPadding)
+        .padding(.top, 26)
+    }
+
+    @ViewBuilder
+    private var moreFromConsoleRow: some View {
+        let others = catalogService.games(for: game.console).filter { $0.id != game.id }
+        if !others.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ShelfRow(
+                    title: "Más de \(game.consoleSpec.shortName)",
+                    seeAll: LibraryScope(title: game.consoleSpec.displayName, console: game.console, preset: .all),
+                    games: Array((history.recentlyPlayed(in: others) + others.shuffledStable()).uniqued().prefix(12)),
+                    tileWidth: 104
+                ) { other in
+                    GamePosterTile(game: other)
+                }
+            }
+            .padding(.top, 26)
+        }
+    }
+
     // MARK: - Launch Preflight Pipeline
 
     private func handlePlayTapped() {
@@ -431,7 +554,7 @@ public struct GameDetailView: View {
     }
 
     private func launchVerifiedSession() {
-        catalogService.markPlayed(gameID: game.id)
+        // Play time and "last played" are recorded by GameSessionView once the core is running.
         Task {
             await memoryDietManager.engageGameDietMode()
             launchGameSession = true

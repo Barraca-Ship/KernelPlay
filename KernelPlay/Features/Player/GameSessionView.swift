@@ -13,8 +13,13 @@ public struct GameSessionView: View {
     @Environment(CatalogService.self) private var catalogService
     @Environment(CoreLifecycleManager.self) private var coreLifecycleManager
     @Environment(MemoryDietManager.self) private var memoryDietManager
+    @Environment(PlayHistoryStore.self) private var history
+    @Environment(MilestoneEngine.self) private var milestones
+    @Environment(\.scenePhase) private var scenePhase
 
     let game: Game
+
+    @State private var playtimeTask: Task<Void, Never>? = nil
 
     @State private var activeVFS: (any StreamVFSProtocol)? = nil
     @State private var telemetry: VFSTelemetrySnapshot = .empty()
@@ -57,6 +62,21 @@ public struct GameSessionView: View {
             if showPauseOverlay {
                 kernelPauseModal
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            }
+        }
+        .overlay(alignment: .top) {
+            AchievementToastOverlay()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                if isHeaderReady, !showPauseOverlay {
+                    history.resumeSession()
+                }
+            case .background:
+                history.suspendSession()
+            default:
+                break
             }
         }
         .statusBarHidden(true)
@@ -525,6 +545,7 @@ public struct GameSessionView: View {
             coreTelemetry = activeCore.currentFrameTelemetry()
             await activeCore.pause()
         }
+        history.suspendSession()
         if let activeVFS {
             telemetry = await activeVFS.currentTelemetry()
         }
@@ -538,6 +559,7 @@ public struct GameSessionView: View {
             showPauseOverlay = false
         }
         await coreLifecycleManager.activeCore?.resume()
+        history.resumeSession()
     }
 
     private func saveStateSlot1() async {
@@ -613,9 +635,34 @@ public struct GameSessionView: View {
             withAnimation(.easeInOut(duration: 0.25)) {
                 isHeaderReady = true
             }
+            beginPlaytimeTracking()
         } catch {
             launchError = error.localizedDescription
         }
+    }
+
+    // MARK: - Play time & milestones
+
+    /// Counts play time only while the core is running and checks milestones once a minute.
+    private func beginPlaytimeTracking() {
+        history.beginSession(for: game)
+        playtimeTask?.cancel()
+        let titles = [game.id: game.title]
+        playtimeTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                if Task.isCancelled { break }
+                history.checkpoint()
+                milestones.evaluate(history: history, gameTitles: titles)
+            }
+        }
+    }
+
+    private func endPlaytimeTracking() {
+        playtimeTask?.cancel()
+        playtimeTask = nil
+        history.endSession()
+        milestones.evaluate(history: history, gameTitles: [game.id: game.title])
     }
 
     private var pspScaleBinding: Binding<Int> {
@@ -700,6 +747,7 @@ public struct GameSessionView: View {
     private func shutdownAndPurgeSession() async {
         telemetryTask?.cancel()
         telemetryTask = nil
+        endPlaytimeTracking()
 
         if let activeCore = coreLifecycleManager.activeCore {
             await activeCore.saveSRAM()

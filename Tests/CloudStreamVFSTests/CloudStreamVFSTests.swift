@@ -638,7 +638,22 @@ final class CloudStreamVFSTests: XCTestCase {
         XCTAssertLessThanOrEqual(config.readAheadBlockCount, 1)
         XCTAssertGreaterThanOrEqual(config.maxRetryAttempts, 8)
 
-        let ps1Game = CatalogService.previewMockGames.first { $0.console == .ps1 }!
+        let ps1Game = Game(
+            id: "ps1-TEST00001",
+            title: "Test PS1 Game",
+            console: .ps1,
+            releaseDate: "2000-01-01",
+            synopsis: "",
+            coverUrl: URL(string: "https://example.invalid/cover.jpg")!,
+            backdropUrl: URL(string: "https://example.invalid/backdrop.jpg")!,
+            romUrl: URL(string: "https://example.invalid/roms/test.chd")!,
+            format: "chd",
+            fileSizeBytes: 700_000_000,
+            requiresJIT: false,
+            genres: [],
+            developer: nil,
+            estimatedPlaytimeHours: nil
+        )
         let vfsCfg = AppSettingsStore.shared.makeVFSConfiguration(
             for: ps1Game,
             auth: .cookie(value: "tok"),

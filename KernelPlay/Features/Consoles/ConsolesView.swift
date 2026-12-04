@@ -1,19 +1,26 @@
 import SwiftUI
 
+/// Console picker: one card per system with library size, play time and core readiness.
+/// Each card opens that console's own hub (`ConsoleHubView`).
 public struct ConsolesView: View {
     @Environment(CatalogService.self) private var catalogService
     @Environment(SystemFilesManager.self) private var systemFilesManager
     @Environment(JITDetector.self) private var jitDetector
+    @Environment(PlayHistoryStore.self) private var history
 
     @State private var showSettingsSheet = false
-    @State private var systemFilesTargetConsole: ConsoleID? = nil
 
     public init() {}
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12)
+    ]
 
     public var body: some View {
         NavigationStack {
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 20) {
                     HStack(alignment: .center) {
                         Text("Consolas")
                             .font(.system(size: 34, weight: .bold))
@@ -28,107 +35,100 @@ public struct ConsolesView: View {
                     .padding(.horizontal, KernelTheme.horizontalPadding)
                     .padding(.top, 10)
 
-                    ForEach(ConsoleSpec.ordered) { spec in
-                        consoleSection(for: spec)
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(sortedSpecs) { spec in
+                            consoleCard(for: spec)
+                        }
                     }
+                    .padding(.horizontal, KernelTheme.horizontalPadding)
                 }
                 .padding(.bottom, 32)
             }
             .background(KernelTheme.oledBackground.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: Game.self) { game in
-                GameDetailView(game: game, backTitle: "Consolas")
-            }
+            .kernelBrowseDestinations(backTitle: "Consolas")
             .sheet(isPresented: $showSettingsSheet) {
                 NavigationStack {
                     SettingsView()
                 }
             }
-            .sheet(item: $systemFilesTargetConsole) { consoleID in
-                NavigationStack {
-                    SystemFilesView(filterConsole: consoleID)
-                }
-            }
         }
     }
 
-    private func consoleSection(for spec: ConsoleSpec) -> some View {
+    /// Consoles with games first (keeping the catalog order), empty ones at the end.
+    private var sortedSpecs: [ConsoleSpec] {
+        let withGames = ConsoleSpec.ordered.filter { !catalogService.games(for: $0.id).isEmpty }
+        let empty = ConsoleSpec.ordered.filter { catalogService.games(for: $0.id).isEmpty }
+        return withGames + empty
+    }
+
+    private func consoleCard(for spec: ConsoleSpec) -> some View {
         let games = catalogService.games(for: spec.id)
+        let seconds = history.totalSeconds(for: spec.id)
+        let accent = Color(hex: spec.accentHex)
         let readiness = systemFilesManager.readiness(
             for: spec.id,
             jitEnabled: jitDetector.isJITEnabled,
             deviceMemory: jitDetector.memoryProfile
         )
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: spec.symbolName)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color(hex: spec.accentHex))
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(Color.white.opacity(0.08)))
+        return NavigationLink(value: spec.id) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top) {
+                    Image(systemName: spec.symbolName)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .frame(width: 42, height: 42)
+                        .background(Circle().fill(accent.opacity(0.16)))
+                    Spacer(minLength: 0)
+                    coverStack(for: games)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(spec.displayName)
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(KernelTheme.primaryText)
-                        Text(spec.tier.label)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(KernelTheme.secondaryText)
-                    }
-
-                    Text(spec.targetCoreName)
-                        .font(.system(size: 12))
+                    Text(spec.shortName)
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(KernelTheme.primaryText)
+                        .lineLimit(1)
+                    Text(games.isEmpty ? "Sin juegos" : "\(games.count) juegos" + (seconds > 0 ? " · \(PlayHistoryStore.shortPlaytime(seconds))" : ""))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(KernelTheme.secondaryText)
                         .lineLimit(1)
                 }
 
-                Spacer()
-
-                if case .missingSystemFiles = readiness {
-                    Button {
-                        systemFilesTargetConsole = spec.id
-                    } label: {
-                        KernelReadinessChip(state: readiness)
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    KernelReadinessChip(state: readiness)
-                }
+                // Not a nested button: the hub page has the "import system files" action.
+                KernelReadinessChip(state: readiness)
             }
-            .padding(.horizontal, KernelTheme.horizontalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(
+                LinearGradient(
+                    colors: [accent.opacity(0.24), KernelTheme.cardSurface],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(accent.opacity(0.25), lineWidth: 0.8)
+            )
+            .opacity(games.isEmpty ? 0.6 : 1)
+        }
+        .buttonStyle(.plain)
+    }
 
-            if games.isEmpty {
-                HStack {
-                    Text("Sin títulos en catálogo para \(spec.shortName) · Formatos: \(spec.supportedFormats.map { ".\($0)" }.joined(separator: ", "))")
-                        .font(.system(size: 12))
-                        .foregroundStyle(KernelTheme.secondaryText)
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .kernelGlassSurface(cornerRadius: 12, fillOpacity: 0.20, borderOpacity: 0.08)
-                .padding(.horizontal, KernelTheme.horizontalPadding)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: KernelTheme.gridSpacing) {
-                        ForEach(games) { game in
-                            NavigationLink(value: game) {
-                                // Zero text or labels below posters
-                                KernelArtworkImage(
-                                    url: game.coverUrl,
-                                    cornerRadius: KernelTheme.gridPosterCornerRadius,
-                                    contentMode: .fill
-                                )
-                                .frame(width: 108, height: 162)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, KernelTheme.horizontalPadding)
-                }
+    /// Up to three fanned covers of the console's most recently played (or first) games.
+    private func coverStack(for games: [Game]) -> some View {
+        let picks = Array((history.recentlyPlayed(in: games) + games).uniqued().prefix(3))
+        return ZStack {
+            ForEach(Array(picks.enumerated().reversed()), id: \.element.id) { index, game in
+                KernelArtworkImage(url: game.coverUrl, cornerRadius: 5, contentMode: .fill)
+                    .frame(width: 28, height: 42)
+                    .rotationEffect(.degrees(Double(index) * 8))
+                    .offset(x: CGFloat(index) * -10)
+                    .shadow(color: .black.opacity(0.4), radius: 3, y: 2)
             }
         }
+        .frame(width: 56, height: 46, alignment: .trailing)
     }
 }

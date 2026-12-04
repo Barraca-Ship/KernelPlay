@@ -46,7 +46,7 @@ public struct GameCollection: Identifiable, Codable, Hashable, Sendable {
             name: "Favoritos",
             kind: .systemSmart,
             smartRule: .favorites,
-            gameIDs: ["switch-01007EF00011E000", "gamecube-GM8E01", "snes-CT", "psp-ULUS10509"],
+            gameIDs: [],
             iconSymbol: "heart.fill"
         ),
         GameCollection(
@@ -54,7 +54,7 @@ public struct GameCollection: Identifiable, Codable, Hashable, Sendable {
             name: "Pendientes",
             kind: .systemSmart,
             smartRule: .pending,
-            gameIDs: ["switch-0100F2C0115B6000", "ps1-SLUS00707", "3ds-0004000000055D00"],
+            gameIDs: [],
             iconSymbol: "bookmark.fill"
         ),
         GameCollection(
@@ -62,7 +62,7 @@ public struct GameCollection: Identifiable, Codable, Hashable, Sendable {
             name: "Completados",
             kind: .systemSmart,
             smartRule: .completed,
-            gameIDs: ["gba-BPEE", "n64-NSME"],
+            gameIDs: [],
             iconSymbol: "checkmark.seal.fill"
         ),
         GameCollection(

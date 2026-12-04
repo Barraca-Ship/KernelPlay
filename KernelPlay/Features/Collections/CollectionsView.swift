@@ -62,9 +62,7 @@ public struct CollectionsView: View {
             .navigationDestination(for: GameCollection.self) { collection in
                 CollectionDetailView(collection: collection)
             }
-            .navigationDestination(for: Game.self) { game in
-                GameDetailView(game: game, backTitle: "Colecciones")
-            }
+            .kernelBrowseDestinations(backTitle: "Colecciones")
             .sheet(isPresented: $showCreateSheet) {
                 CreateCollectionSheet()
                     .presentationDetents([.medium])
