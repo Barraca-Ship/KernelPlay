@@ -79,7 +79,7 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
     }
 
     public var usesDirectMetalSurface: Bool {
-        capabilities.spec.id == .gamecube || capabilities.spec.id == .wii || capabilities.spec.id == .switch
+        capabilities.supportedConsoles.contains { $0 == .gamecube || $0 == .wii || $0 == .switch }
     }
 
     @MainActor
