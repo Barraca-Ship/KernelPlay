@@ -3,7 +3,7 @@ import Observation
 
 /// In-game achievements from local packs: no account, no server, no network.
 ///
-/// Maps the core memory through `KPRetroAchievementsBridge` (shared with RetroAchievements),
+/// Maps the core memory through `KPRetroAchievementsBridge` (rcheevos runtime, MIT),
 /// identifies the game by its rcheevos ROM hash (or title) and evaluates every locked achievement
 /// of the matching packs once per emulated frame with rcheevos `rc_runtime`.
 /// The mapped memory is also what Creator Mode searches.
@@ -156,17 +156,18 @@ public final class LocalAchievementsRuntime {
             title: entry.achievement.title,
             subtitle: entry.achievement.description,
             symbolName: entry.achievement.symbol ?? "trophy.fill",
-            tintHex: "#7CE38B",
+            tier: entry.achievement.trophyTier,
+            imageRef: entry.achievement.image,
             source: .pack(points: entry.achievement.points)
         ))
         if let pack = activePacks.first(where: { $0.id == entry.packID }),
            store.unlockedCount(pack) == pack.achievements.count {
             AchievementToastCenter.shared.show(AchievementToast(
-                title: "¡Todos los logros!",
-                subtitle: pack.title,
+                title: pack.title,
+                subtitle: "Has conseguido todos los trofeos de este juego",
                 symbolName: "crown.fill",
-                tintHex: "#9FE7FF",
-                source: .pack(points: pack.totalPoints)
+                tier: .platinum,
+                source: .packComplete(points: pack.totalPoints)
             ))
         }
     }

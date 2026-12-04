@@ -1,14 +1,13 @@
 import SwiftUI
 
-/// "Logros" tab: KernelPlay milestones (all consoles, from real play data) and,
-/// once linked, RetroAchievements progress for the supported systems.
+/// "Logros" tab: KernelPlay milestones (all consoles, from real play data) and
+/// in-game achievements from local packs. Everything is evaluated on-device, no account needed.
 public struct AchievementsView: View {
     private enum AchievementSection: String, CaseIterable, Identifiable {
         case general = "General"
         case consoles = "Consolas"
         case games = "Juegos"
         case packs = "Packs"
-        case retro = "RetroAchievements"
 
         var id: String { rawValue }
     }
@@ -22,10 +21,10 @@ public struct AchievementsView: View {
     @Environment(CatalogService.self) private var catalogService
     @Environment(PlayHistoryStore.self) private var history
     @Environment(MilestoneEngine.self) private var milestones
-    @Environment(RetroAchievementsAccount.self) private var retroAccount
 
     @State private var section: AchievementSection = .general
     @State private var showSettingsSheet = false
+    @State private var showTrophyCase = false
 
     public init() {}
 
@@ -49,13 +48,19 @@ public struct AchievementsView: View {
                     .padding(.horizontal, KernelTheme.horizontalPadding)
                     .padding(.top, 10)
 
-                    summaryCard(unlocked: unlockedCount, total: all.count)
+                    Button { showTrophyCase = true } label: {
+                        summaryCard(unlocked: unlockedCount, total: all.count)
+                    }
+                    .buttonStyle(.plain)
+                    .sheet(isPresented: $showTrophyCase) {
+                        NavigationStack { TrophyCaseView(showsCloseButton: true) }
+                    }
 
                     recentUnlocks(all: all)
 
                     Picker("Sección", selection: $section) {
                         ForEach(AchievementSection.allCases) { section in
-                            Text(section == .retro ? "RA" : section.rawValue).tag(section)
+                            Text(section.rawValue).tag(section)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -70,8 +75,6 @@ public struct AchievementsView: View {
                         gamesSection(context: context)
                     case .packs:
                         AchievementPacksSection()
-                    case .retro:
-                        retroAchievementsSection
                     }
                 }
                 .padding(.bottom, 32)
@@ -125,6 +128,12 @@ public struct AchievementsView: View {
                 .foregroundStyle(KernelTheme.softBodyText)
             }
             Spacer(minLength: 0)
+            VStack(spacing: 4) {
+                KernelBrandMark(size: 26)
+                Text("Vitrina")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(KernelTheme.secondaryText)
+            }
         }
         .padding(16)
         .kernelGlassSurface(cornerRadius: 20, fillOpacity: 0.22, borderOpacity: 0.10)
@@ -145,9 +154,7 @@ public struct AchievementsView: View {
                         ForEach(Array(recent)) { entry in
                             let milestone = entry.milestone
                             VStack(alignment: .leading, spacing: 6) {
-                                Image(systemName: milestone.symbolName)
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(Color(hex: milestone.tier.hex))
+                                TrophyBadge(tier: milestone.tier, symbol: milestone.symbolName, size: 40)
                                 Text(milestone.title)
                                     .font(.system(size: 13, weight: .bold))
                                     .foregroundStyle(KernelTheme.primaryText)
@@ -157,7 +164,7 @@ public struct AchievementsView: View {
                                     .foregroundStyle(KernelTheme.secondaryText)
                                     .lineLimit(2)
                             }
-                            .frame(width: 132, height: 112, alignment: .topLeading)
+                            .frame(width: 132, height: 130, alignment: .topLeading)
                             .padding(12)
                             .kernelGlassSurface(cornerRadius: 16, fillOpacity: 0.2, borderOpacity: 0.08)
                         }
@@ -278,52 +285,6 @@ public struct AchievementsView: View {
             }
             .padding(.horizontal, KernelTheme.horizontalPadding)
         }
-    }
-
-    private var retroAchievementsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            NavigationLink {
-                RetroAchievementsAccountView()
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: retroAccount.isLoggedIn ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.plus")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(Color(hex: "#F5C542"))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(retroAccount.profile?.username ?? "Vincular cuenta")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(KernelTheme.primaryText)
-                        Text(retroAccountSubtitle)
-                            .font(.system(size: 12))
-                            .foregroundStyle(KernelTheme.secondaryText)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(KernelTheme.secondaryText)
-                }
-                .padding(16)
-                .kernelGlassSurface(cornerRadius: 16, fillOpacity: 0.22, borderOpacity: 0.10)
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, KernelTheme.horizontalPadding)
-
-            infoCard(
-                symbol: "trophy.circle.fill",
-                title: "RetroAchievements",
-                text: "Logros oficiales de la comunidad RetroAchievements, verificados mientras juegas. "
-                    + "Sistemas compatibles: PS1, PSP, N64, SNES, GBA, NDS, GameCube y Wii. "
-                    + "Switch y 3DS usan los hitos de KernelPlay."
-            )
-        }
-    }
-
-    private var retroAccountSubtitle: String {
-        guard let profile = retroAccount.profile else {
-            return "Inicia sesión para ganar logros oficiales"
-        }
-        let mode = retroAccount.hardcoreEnabled ? "Hardcore" : "Softcore"
-        return "\(profile.hardcoreScore) puntos · \(mode)"
     }
 
     private func infoCard(symbol: String, title: String, text: String) -> some View {

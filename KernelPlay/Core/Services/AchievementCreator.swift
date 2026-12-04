@@ -222,6 +222,7 @@ public final class AchievementCreator {
         title: String,
         description: String,
         points: Int,
+        image: String? = nil,
         trigger: String,
         game: Game,
         romHash: String?
@@ -245,7 +246,8 @@ public final class AchievementCreator {
             title: title,
             description: description,
             points: points,
-            trigger: trigger
+            trigger: trigger,
+            image: image
         ))
         pack.version += 1
         try store.save(pack)

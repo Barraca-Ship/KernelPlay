@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -230,10 +231,13 @@ struct PackAchievementRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: unlockedAt == nil ? "lock.fill" : (achievement.symbol ?? "trophy.fill"))
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(unlockedAt == nil ? Color.secondary : packTint)
-                .frame(width: 28)
+            TrophyBadge(
+                tier: achievement.trophyTier,
+                symbol: achievement.symbol ?? "trophy.fill",
+                imageRef: achievement.image,
+                locked: unlockedAt == nil,
+                size: 40
+            )
             VStack(alignment: .leading, spacing: 2) {
                 Text(achievement.title)
                     .font(.system(size: 15, weight: .semibold))
@@ -450,6 +454,8 @@ private struct AchievementCreatorForm: View {
     @State private var title = ""
     @State private var details = ""
     @State private var points = 10
+    @State private var trophyImage: String?
+    @State private var imageItem: PhotosPickerItem?
     @State private var savedMessage: String?
     @State private var saveError: String?
 
@@ -601,6 +607,40 @@ private struct AchievementCreatorForm: View {
                             Text("\(value)").tag(value)
                         }
                     }
+                    HStack(spacing: 14) {
+                        TrophyBadge(
+                            tier: .forPoints(points),
+                            symbol: "trophy.fill",
+                            imageRef: trophyImage,
+                            size: 64,
+                            shimmer: true
+                        )
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(MilestoneTier.forPoints(points).trophyLabel)
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(MilestoneTier.forPoints(points).glowColor)
+                            PhotosPicker(selection: $imageItem, matching: .images) {
+                                Label(trophyImage == nil ? "Añadir imagen del trofeo" : "Cambiar imagen", systemImage: "photo.badge.plus")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            if trophyImage != nil {
+                                Button(role: .destructive) { trophyImage = nil; imageItem = nil } label: {
+                                    Label("Quitar imagen", systemImage: "trash")
+                                        .font(.system(size: 12))
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .onChange(of: imageItem) { _, item in
+                        guard let item else { return }
+                        Task {
+                            if let data = try? await item.loadTransferable(type: Data.self),
+                               let image = UIImage(data: data) {
+                                trophyImage = TrophyImageCache.dataURI(from: image)
+                            }
+                        }
+                    }
                     Button {
                         save()
                     } label: {
@@ -651,6 +691,7 @@ private struct AchievementCreatorForm: View {
                 title: title.trimmingCharacters(in: .whitespaces),
                 description: details.trimmingCharacters(in: .whitespaces),
                 points: points,
+                image: trophyImage,
                 trigger: creator.trigger,
                 game: game,
                 romHash: LocalAchievementsRuntime.shared.romHash
@@ -658,6 +699,8 @@ private struct AchievementCreatorForm: View {
             savedMessage = "Guardado en «\(pack.title)» (\(pack.achievements.count) logros). Compártelo desde la pestaña Logros > Packs."
             title = ""
             details = ""
+            trophyImage = nil
+            imageItem = nil
         } catch {
             saveError = error.localizedDescription
         }

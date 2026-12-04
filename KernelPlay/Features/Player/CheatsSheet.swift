@@ -17,7 +17,7 @@ struct CheatsSheet: View {
         NavigationStack {
             List {
                 if isLocked {
-                    Label("Modo hardcore de RetroAchievements: los trucos están desactivados.", systemImage: "lock.fill")
+                    Label("Modo hardcore: los trucos están desactivados.", systemImage: "lock.fill")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(KernelTheme.warningAmber)
                 }

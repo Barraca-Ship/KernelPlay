@@ -11,12 +11,11 @@ struct ProfileView: View {
     @Environment(CatalogService.self) private var catalog
     @Environment(PlayHistoryStore.self) private var history
     @Environment(MilestoneEngine.self) private var milestones
-    @Environment(RetroAchievementsAccount.self) private var retroAchievements
     @State private var store = ProfileStore.shared
+    @State private var packs = AchievementPackStore.shared
     @State private var showEditor = false
 
     private var accent: Color { Color(hex: store.profile.accentHex) }
-    private var raProfile: RetroAchievementsAccount.Profile? { retroAchievements.profile }
 
     private var playedGames: [Game] {
         catalog.games.filter { history.record(for: $0.id)?.hasBeenPlayed == true }
@@ -32,23 +31,14 @@ struct ProfileView: View {
         guard let id = store.profile.favoriteGameID else { return nil }
         return catalog.games.first { $0.id == id }
     }
-    private var recentMilestones: [KernelMilestone] {
-        let all = milestones.allMilestones(history: history)
-        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return milestones.unlocked
-            .sorted { $0.value > $1.value }
-            .compactMap { byID[$0.key] }
-            .prefix(8)
-            .map { $0 }
-    }
-    private var raPoints: Int { (raProfile?.hardcoreScore ?? 0) + (raProfile?.softcoreScore ?? 0) }
+    private var trophyPoints: Int { packs.allPacks.reduce(0) { $0 + packs.unlockedPoints($1) } }
     private var level: PlayerLevel {
         PlayerLevel(xp: PlayerLevel.xp(
             hours: history.totalSecondsAllGames / 3600,
             beatenGames: beatenGames.count,
             completedGames: completedCount,
             milestonePoints: milestones.totalPoints,
-            retroAchievementsPoints: raPoints
+            trophyPoints: trophyPoints
         ))
     }
 
@@ -64,11 +54,7 @@ struct ProfileView: View {
                     favoriteCard(favoriteGame)
                         .padding(.horizontal, KernelTheme.horizontalPadding)
                 }
-                showcase
-                if let raProfile {
-                    retroAchievementsCard(raProfile)
-                        .padding(.horizontal, KernelTheme.horizontalPadding)
-                }
+                ProfileTrophyShowcase()
                 gameShelf(title: "Juegos terminados", systemImage: "flag.checkered", games: beatenGames,
                           empty: "Marca un juego como Terminado desde su ficha y aparecerá aquí.")
                 gameShelf(title: "Más jugados", systemImage: "clock.fill", games: mostPlayed,
@@ -101,7 +87,7 @@ struct ProfileView: View {
                 ProfileAvatarView(size: 104, ringProgress: level.progress)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        Text(store.resolvedName(retroAchievementsUser: raProfile?.username))
+                        Text(store.resolvedName)
                             .font(.system(size: 26, weight: .bold))
                             .foregroundStyle(KernelTheme.primaryText)
                             .lineLimit(1)
@@ -216,55 +202,6 @@ struct ProfileView: View {
         }
     }
 
-    private var showcase: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionTitle("Vitrina de logros", systemImage: "trophy.fill", trailing: "\(milestones.unlocked.count) · \(milestones.totalPoints) pts")
-            if recentMilestones.isEmpty {
-                emptyText("Tus logros de KernelPlay aparecerán aquí al jugar.")
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(recentMilestones) { milestone in
-                            MilestoneBadge(milestone: milestone)
-                        }
-                    }
-                    .padding(.horizontal, KernelTheme.horizontalPadding)
-                }
-            }
-        }
-    }
-
-    private func retroAchievementsCard(_ profile: RetroAchievementsAccount.Profile) -> some View {
-        HStack(spacing: 14) {
-            AsyncImage(url: profile.avatarURL) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                Color.white.opacity(0.08)
-            }
-            .frame(width: 48, height: 48)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            VStack(alignment: .leading, spacing: 3) {
-                Text("RetroAchievements")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(hex: "#F5C542"))
-                Text(profile.username)
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(KernelTheme.primaryText)
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("\(profile.hardcoreScore)")
-                    .font(.system(size: 18, weight: .bold).monospacedDigit())
-                    .foregroundStyle(KernelTheme.primaryText)
-                Text("pts hardcore · \(profile.softcoreScore) normal")
-                    .font(.system(size: 11))
-                    .foregroundStyle(KernelTheme.secondaryText)
-            }
-        }
-        .padding(14)
-        .background(KernelTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
-
     private func gameShelf(title: String, systemImage: String, games: [Game], empty: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle(title, systemImage: systemImage, trailing: games.isEmpty ? nil : "\(games.count)")
@@ -327,13 +264,11 @@ struct ProfileView: View {
 
 // MARK: - Pieces
 
-/// Round avatar used on the profile and the Home header. Falls back to the RetroAchievements
-/// picture (if chosen) and then to initials on the accent colour.
+/// Round avatar used on the profile and the Home header. Falls back to initials on the accent colour.
 struct ProfileAvatarView: View {
     var size: CGFloat
     var ringProgress: Double?
 
-    @Environment(RetroAchievementsAccount.self) private var retroAchievements
     @State private var store = ProfileStore.shared
 
     private var accent: Color { Color(hex: store.profile.accentHex) }
@@ -360,19 +295,13 @@ struct ProfileAvatarView: View {
     private var picture: some View {
         if let image = store.avatarImage {
             Image(uiImage: image).resizable().scaledToFill()
-        } else if store.profile.useRetroAchievementsAvatar, let url = retroAchievements.profile?.avatarURL {
-            AsyncImage(url: url) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                initials
-            }
         } else {
             initials
         }
     }
 
     private var initials: some View {
-        let name = store.resolvedName(retroAchievementsUser: retroAchievements.profile?.username)
+        let name = store.resolvedName
         return ZStack {
             LinearGradient(colors: [accent, accent.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing)
             Text(String(name.prefix(1)).uppercased())
@@ -431,40 +360,12 @@ private struct StatTile: View {
     }
 }
 
-private struct MilestoneBadge: View {
-    let milestone: KernelMilestone
-
-    var body: some View {
-        let tint = Color(hex: milestone.tier.hex)
-        VStack(spacing: 8) {
-            Image(systemName: milestone.symbolName)
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 58, height: 58)
-                .background(Circle().fill(tint.opacity(0.16)))
-                .overlay(Circle().stroke(tint.opacity(0.6), lineWidth: 1.5))
-            Text(milestone.title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(KernelTheme.softBodyText)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-            Text(milestone.tier.label)
-                .font(.system(size: 10))
-                .foregroundStyle(tint)
-        }
-        .frame(width: 92)
-        .padding(.vertical, 12)
-        .background(KernelTheme.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-}
-
 // MARK: - Editor
 
 struct ProfileEditorView: View {
     let playedGames: [Game]
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(RetroAchievementsAccount.self) private var retroAchievements
     @State private var store = ProfileStore.shared
     @State private var name = ""
     @State private var bio = ""
@@ -497,14 +398,6 @@ struct ProfileEditorView: View {
                 if store.bannerImage != nil {
                     Button(role: .destructive) { store.setBanner(nil) } label: {
                         Label("Quitar banner", systemImage: "trash")
-                    }
-                }
-                if retroAchievements.profile?.avatarURL != nil {
-                    Toggle(isOn: Binding(
-                        get: { store.profile.useRetroAchievementsAvatar },
-                        set: { value in store.update { $0.useRetroAchievementsAvatar = value } }
-                    )) {
-                        SettingsRow(title: "Usar avatar de RetroAchievements", subtitle: "Si no eliges una foto", systemImage: "trophy.fill", color: .orange)
                     }
                 }
             }

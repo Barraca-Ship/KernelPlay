@@ -20,7 +20,7 @@ struct SaveStateSlotsSheet: View {
         NavigationStack {
             ScrollView {
                 if session.hardcore {
-                    Label("Modo hardcore de RetroAchievements: los estados guardados están desactivados.", systemImage: "lock.fill")
+                    Label("Modo hardcore: los estados guardados están desactivados.", systemImage: "lock.fill")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(KernelTheme.warningAmber)
                         .padding()

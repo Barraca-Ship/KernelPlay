@@ -13,7 +13,6 @@ struct KernelPlayApp: App {
     @State private var memoryDietManager = MemoryDietManager.shared
     @State private var playHistoryStore = PlayHistoryStore.shared
     @State private var milestoneEngine = MilestoneEngine.shared
-    @State private var retroAchievements = RetroAchievementsAccount.shared
     @Environment(\.scenePhase) private var scenePhase
     @UIApplicationDelegateAdaptor(KernelPlayAppDelegate.self) private var appDelegate
 
@@ -35,8 +34,6 @@ struct KernelPlayApp: App {
                 .environment(memoryDietManager)
                 .environment(playHistoryStore)
                 .environment(milestoneEngine)
-                .environment(retroAchievements)
-                .task { await retroAchievements.refresh() }
                 // "Open in…", AirDrop and Files share sheet hand ROMs/zips to the app.
                 .onOpenURL { url in
                     guard url.isFileURL else { return }

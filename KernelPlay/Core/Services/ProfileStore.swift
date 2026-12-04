@@ -14,7 +14,6 @@ public final class ProfileStore {
         public var bio: String = ""
         public var accentHex: String = "#4F8BFF"
         public var favoriteGameID: String?
-        public var useRetroAchievementsAvatar: Bool = false
         public var createdAt: Date = .now
 
         public init() {}
@@ -26,7 +25,6 @@ public final class ProfileStore {
             bio = try c.decodeIfPresent(String.self, forKey: .bio) ?? ""
             accentHex = try c.decodeIfPresent(String.self, forKey: .accentHex) ?? "#4F8BFF"
             favoriteGameID = try c.decodeIfPresent(String.self, forKey: .favoriteGameID)
-            useRetroAchievementsAvatar = try c.decodeIfPresent(Bool.self, forKey: .useRetroAchievementsAvatar) ?? false
             createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? .now
         }
     }
@@ -57,12 +55,10 @@ public final class ProfileStore {
         bannerImage = UIImage(contentsOfFile: bannerURL.path)
     }
 
-    /// Name shown on the card: the user's own, else the RetroAchievements username, else "Jugador".
-    public func resolvedName(retroAchievementsUser: String?) -> String {
+    /// Name shown on the card: the user's own, else "Jugador".
+    public var resolvedName: String {
         let trimmed = profile.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        if let retroAchievementsUser, !retroAchievementsUser.isEmpty { return retroAchievementsUser }
-        return "Jugador"
+        return trimmed.isEmpty ? "Jugador" : trimmed
     }
 
     public func update(_ change: (inout Profile) -> Void) {
@@ -110,7 +106,7 @@ public final class ProfileStore {
 }
 
 /// Player level derived from what the user actually did: hours played, games beaten,
-/// KernelPlay milestones and RetroAchievements points.
+/// KernelPlay milestones and in-game trophy points.
 public struct PlayerLevel: Equatable, Sendable {
     public let level: Int
     public let xp: Int
@@ -137,7 +133,7 @@ public struct PlayerLevel: Equatable, Sendable {
         self.xpForNextLevel = Self.cost(of: level)
     }
 
-    public static func xp(hours: Double, beatenGames: Int, completedGames: Int, milestonePoints: Int, retroAchievementsPoints: Int) -> Int {
-        Int(hours * 10) + beatenGames * 100 + completedGames * 150 + milestonePoints + retroAchievementsPoints / 2
+    public static func xp(hours: Double, beatenGames: Int, completedGames: Int, milestonePoints: Int, trophyPoints: Int) -> Int {
+        Int(hours * 10) + beatenGames * 100 + completedGames * 150 + milestonePoints + trophyPoints / 2
     }
 }

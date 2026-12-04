@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// KernelPlay's own milestones: earned from real local play data (time, sessions, status, streaks).
-/// They work for every console, including the ones without RetroAchievements sets (Switch, 3DS).
+/// They work for every console, including the ones without memory-mapped trophies (Switch).
 public enum MilestoneTier: Int, Codable, Comparable, Sendable {
     case bronze = 1
     case silver
@@ -188,7 +188,7 @@ public final class MilestoneEngine {
                     title: milestone.title,
                     subtitle: subtitle,
                     symbolName: milestone.symbolName,
-                    tintHex: milestone.tier.hex,
+                    tier: milestone.tier,
                     source: .kernel(points: milestone.tier.points)
                 )
             )

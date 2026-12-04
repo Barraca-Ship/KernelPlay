@@ -2,7 +2,6 @@ import Foundation
 import Observation
 
 /// Where the player is with a game. Set automatically on first play, then by the player
-/// (or by RetroAchievements "beaten"/"mastered" awards once an account is linked).
 public enum GamePlayStatus: String, Codable, CaseIterable, Identifiable, Sendable {
     case unplayed
     case playing

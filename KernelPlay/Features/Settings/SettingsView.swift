@@ -7,7 +7,6 @@ public struct SettingsView: View {
     @Environment(CatalogService.self) private var catalogService
     @Environment(JITDetector.self) private var jitDetector
     @Environment(SystemFilesManager.self) private var systemFilesManager
-    @Environment(RetroAchievementsAccount.self) private var retroAchievements
 
     private let library = LocalLibrary.shared
 
@@ -124,14 +123,13 @@ public struct SettingsView: View {
                     )
                 }
                 NavigationLink {
-                    RetroAchievementsAccountView()
+                    TrophyCaseView()
                 } label: {
                     SettingsRow(
-                        title: "Logros",
-                        subtitle: "RetroAchievements",
+                        title: "Trofeos",
+                        subtitle: "Tu vitrina de KernelPlay",
                         systemImage: "trophy.fill",
-                        color: .yellow,
-                        value: retroAchievements.profile?.username ?? "Sin vincular"
+                        color: .yellow
                     )
                 }
             } header: {

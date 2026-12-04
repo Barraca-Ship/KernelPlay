@@ -88,14 +88,35 @@ public struct PackAchievement: Codable, Identifiable, Hashable, Sendable {
     public var trigger: String
     /// SF Symbol shown in lists and toasts.
     public var symbol: String?
+    /// Trophy tier: `bronze`, `silver`, `gold` or `platinum`. When missing it comes from `points`.
+    public var tier: String?
+    /// Reference picture of the trophy: `data:image/png;base64,...`, an https URL or a bundled
+    /// image name. Shown inside the medal; the symbol is used when missing.
+    public var image: String?
 
-    public init(id: Int, title: String, description: String, points: Int, trigger: String, symbol: String? = nil) {
+    public init(
+        id: Int,
+        title: String,
+        description: String,
+        points: Int,
+        trigger: String,
+        symbol: String? = nil,
+        tier: String? = nil,
+        image: String? = nil
+    ) {
         self.id = id
         self.title = title
         self.description = description
         self.points = points
         self.trigger = trigger
         self.symbol = symbol
+        self.tier = tier
+        self.image = image
+    }
+
+    /// Tier shown on the medal (explicit `tier`, else derived from the points).
+    public var trophyTier: MilestoneTier {
+        tier.flatMap(MilestoneTier.init(name:)) ?? .forPoints(points)
     }
 }
 

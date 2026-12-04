@@ -15,7 +15,6 @@ public struct GameSessionView: View {
     @Environment(MemoryDietManager.self) private var memoryDietManager
     @Environment(PlayHistoryStore.self) private var history
     @Environment(MilestoneEngine.self) private var milestones
-    @Environment(RetroAchievementsAccount.self) private var retroAccount
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -130,7 +129,7 @@ public struct GameSessionView: View {
             }
         }
         .sheet(isPresented: $showCheats) {
-            CheatsSheet(game: game, onApply: { gameplay.applyCheats() }, isLocked: isHardcoreLocked)
+            CheatsSheet(game: game, onApply: { gameplay.applyCheats() }, isLocked: gameplay.hardcore)
         }
         .sheet(isPresented: $showGameAchievements) {
             InGameAchievementsSheet(game: game)
@@ -661,8 +660,8 @@ public struct GameSessionView: View {
                     .disabled(isRestartingCore)
                 }
 
-                if let retroStatus = retroAchievementsStatusText {
-                    Label(retroStatus, systemImage: "trophy.fill")
+                if let achievementsStatus = localAchievementsStatusText {
+                    Label(achievementsStatus, systemImage: "trophy.fill")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -675,11 +674,7 @@ public struct GameSessionView: View {
                     }
                     .frame(maxWidth: .infinity)
 
-                    if isHardcoreLocked {
-                        Label("Modo hardcore de RetroAchievements: estados guardados desactivados", systemImage: "lock.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(KernelTheme.warningAmber)
-                    } else if gameplay.isAttached {
+                    if gameplay.isAttached {
                         HStack(spacing: 9) {
                             KernelGlassPillButton(title: "Guardado rápido", systemImage: "bolt.fill") {
                                 Task {
@@ -706,7 +701,7 @@ public struct GameSessionView: View {
 
                     if gameplay.isAttached {
                         HStack(spacing: 9) {
-                            if gameplay.supportsExtras, !isHardcoreLocked {
+                            if gameplay.supportsExtras, !gameplay.hardcore {
                                 KernelGlassPillButton(title: "Trucos", systemImage: "wand.and.rays") {
                                     showCheats = true
                                 }
@@ -879,27 +874,14 @@ public struct GameSessionView: View {
         history.resumeSession()
     }
 
-    /// One-line RetroAchievements session status for the pause menu (nil when no account is linked).
-    private var retroAchievementsStatusText: String? {
-        let runtime = RetroAchievementsRuntime.shared
-        switch runtime.phase {
-        case .inactive:
-            return nil
-        case .identifying:
-            return "RetroAchievements: identificando juego…"
-        case .loading:
-            return "RetroAchievements: cargando logros…"
-        case .active(let title):
-            let mode = runtime.hardcore ? " · hardcore" : ""
-            return "\(title): \(runtime.unlockedCount)/\(runtime.totalCount) logros · \(runtime.pointsUnlocked)/\(runtime.pointsTotal) pts\(mode)"
-        case .unavailable(let reason):
-            return "RetroAchievements: \(reason)"
-        }
-    }
-
-    /// RetroAchievements hardcore forbids savestates while a linked account is playing.
-    private var isHardcoreLocked: Bool {
-        retroAccount.isLoggedIn && retroAccount.hardcoreEnabled
+    /// One-line trophy status for the pause menu (nil when no pack matches this game).
+    private var localAchievementsStatusText: String? {
+        let runtime = LocalAchievementsRuntime.shared
+        guard runtime.phase == .active, !runtime.activePacks.isEmpty else { return nil }
+        let store = AchievementPackStore.shared
+        let unlocked = runtime.activePacks.reduce(0) { $0 + store.unlockedCount($1) }
+        let total = runtime.activePacks.reduce(0) { $0 + $1.achievements.count }
+        return "Trofeos: \(unlocked)/\(total) desbloqueados"
     }
 
     private func makeSessionVFS() -> any StreamVFSProtocol {
@@ -971,12 +953,9 @@ public struct GameSessionView: View {
                 )
                 let sessionGame = game
                 Task { @MainActor in
-                    await RetroAchievementsRuntime.shared.start(game: sessionGame, core: libretroCore)
-                }
-                Task { @MainActor in
                     await LocalAchievementsRuntime.shared.start(game: sessionGame, core: libretroCore)
                 }
-                gameplay.attach(core: libretroCore, hardcore: isHardcoreLocked)
+                gameplay.attach(core: libretroCore, hardcore: false)
                 gameplay.onMenuRequest = {
                     Task { await openPauseOverlay() }
                 }
@@ -1138,7 +1117,6 @@ public struct GameSessionView: View {
         telemetryTask = nil
         endPlaytimeTracking()
         await gameplay.detach()
-        RetroAchievementsRuntime.shared.stop()
         LocalAchievementsRuntime.shared.stop()
         GameOptimizer.shared.endSession()
 
