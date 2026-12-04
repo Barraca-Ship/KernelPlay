@@ -348,7 +348,8 @@ public final class LocalLibrary {
     nonisolated private static func classify(_ file: URL) -> IngestOutcome {
         let ext = file.pathExtension.lowercased()
         let name = file.lastPathComponent
-        if ConsoleSpec.forbiddenSolidFormats.contains(ext) {
+        // .zip is extracted before classification; other solid archives can't be streamed.
+        if ext != "zip", ROMFormatValidator.forbiddenSolidFormats.contains(ext) {
             try? FileManager.default.removeItem(at: file)
             return .rejected("\(name): descomprime los .\(ext) antes de importarlos (los .zip sí se aceptan)")
         }
