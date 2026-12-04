@@ -186,7 +186,7 @@ CLANGXX="$(xcrun --sdk iphoneos --find clang++)"
     -dynamiclib \
     -install_name "@rpath/${NAME}.framework/${NAME}" \
     -Wl,-rpath,@loader_path/.. \
-    -framework Foundation -framework UIKit -framework QuartzCore -framework CoreFoundation \
+    -framework Foundation -framework UIKit -framework QuartzCore -framework CoreFoundation -framework CoreGraphics \
     -o "$FW_DIR/$NAME" \
     "$MODULE_DIR/src/KernelMeloVertexAdapter.mm"
 codesign -f -s - "$FW_DIR/$NAME" >/dev/null 2>&1 || true
