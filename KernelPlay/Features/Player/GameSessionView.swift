@@ -478,6 +478,15 @@ public struct GameSessionView: View {
                         .multilineTextAlignment(.center)
                 }
 
+                if settings.autoOptimizeEnabled {
+                    Toggle(isOn: liveTuningBinding) {
+                        Label("IA ajusta durante la partida", systemImage: "wand.and.stars")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .tint(KernelTheme.readyGreen)
+                    .padding(.horizontal, 4)
+                }
+
                 if let pending = GameOptimizer.shared.pendingRestartStep {
                     Button {
                         Task { await applyPendingOptimization() }
@@ -705,7 +714,8 @@ public struct GameSessionView: View {
                     core: libretroCore,
                     plan: coreConfig,
                     ps1Choice: settings.ps1EngineChoice,
-                    autoOptimize: settings.autoOptimizeEnabled
+                    autoOptimize: settings.autoOptimizeEnabled,
+                    liveTuning: settings.liveTuningEnabled
                 )
                 let sessionGame = game
                 Task { @MainActor in
@@ -759,6 +769,20 @@ public struct GameSessionView: View {
                     GameOptimizer.shared.pinResolution(Double(newValue), for: game, ps1Choice: settings.ps1EngineChoice)
                 }
                 Task { await restartCoreForResolutionChange() }
+            }
+        )
+    }
+
+    /// Pause-menu switch for in-game tuning. Turning it off stops the tuner at once; turning it
+    /// on takes effect from the next launch (the tuner needs a fresh baseline).
+    private var liveTuningBinding: Binding<Bool> {
+        Binding(
+            get: { settings.liveTuningEnabled },
+            set: { enabled in
+                settings.liveTuningEnabled = enabled
+                if !enabled {
+                    GameOptimizer.shared.stopLiveTuning()
+                }
             }
         )
     }

@@ -309,9 +309,11 @@ else
     echo "=== Building CoreMupen64PlusNext.framework ($MUPEN_SHA) ==="
     MUPEN_SRC="$WORK_DIR/mupen64plus-next"
     clone_pinned "$MUPEN_REPO" "$MUPEN_SHA" "$MUPEN_SRC"
-    # Bundled libpng treats TARGET_OS_MAC (set on every Apple SDK) as classic Mac OS and
-    # includes <fp.h>, which no longer exists. Use <math.h> like any other platform.
-    sed -i '' 's/ || defined(TARGET_OS_MAC)//' "$MUPEN_SRC/custom/dependencies/libpng/pngpriv.h"
+    # Bundled libpng/zlib treat TARGET_OS_MAC (defined on iOS too) as classic Mac OS:
+    # libpng includes <fp.h>, zlib redefines fdopen() and breaks the SDK's _stdio.h.
+    grep -rlE "defined\(TARGET_OS_MAC\)" "$MUPEN_SRC/custom/dependencies" | while read -r dep_file; do
+        sed -i '' -e 's/ || defined(TARGET_OS_MAC)//g' -e 's/defined(TARGET_OS_MAC) || //g' "$dep_file"
+    done || true
 
     # platform=ios-arm64 enables ParaLLEl-RDP/RSP + LLE and disables the CPU dynarec (no JIT).
     make -C "$MUPEN_SRC"         platform=ios-arm64         IOSSDK="$IOSSDK"         -j"$CPU_COUNT"

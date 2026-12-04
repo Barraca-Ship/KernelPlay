@@ -243,7 +243,14 @@ public final class GameOptimizer {
     // MARK: - Runtime tuner
 
     /// Starts watching a running session. `plan` must be the configuration the core launched with.
-    public func beginSession(game: Game, core: LibretroCoreAdapter, plan: EmulatorCoreConfiguration, ps1Choice: PS1EngineChoice, autoOptimize: Bool) {
+    public func beginSession(
+        game: Game,
+        core: LibretroCoreAdapter,
+        plan: EmulatorCoreConfiguration,
+        ps1Choice: PS1EngineChoice,
+        autoOptimize: Bool,
+        liveTuning: Bool = true
+    ) {
         endSession()
         guard autoOptimize else {
             statusText = nil
@@ -262,6 +269,7 @@ public final class GameOptimizer {
         ratioSum = 0
         ratioCount = 0
         statusText = "Optimizado para este \(deviceLabel): \(steps[level].title)"
+        guard liveTuning else { return }
 
         tunerTask = Task { @MainActor [weak self, weak core] in
             try? await Task.sleep(for: .seconds(12)) // boot, shader warm-up and streaming prefetch
@@ -325,6 +333,16 @@ public final class GameOptimizer {
         lastRatio = nil
         ratioSum = 0
         ratioCount = 0
+    }
+
+    /// Turns in-game tuning off for the running session (the starting quality stays).
+    public func stopLiveTuning() {
+        tunerTask?.cancel()
+        tunerTask = nil
+        pendingRestartStep = nil
+        if let session {
+            statusText = "Ajuste en partida desactivado · \(session.ladder[session.level].title)"
+        }
     }
 
     /// Called after the user accepted a pending restart (the next launch reads the stored level).

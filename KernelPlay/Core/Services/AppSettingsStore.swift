@@ -41,6 +41,11 @@ public final class AppSettingsStore {
     public var ps1EngineChoice: PS1EngineChoice {
         didSet { persist() }
     }
+    /// Lets the optimizer watch FPS/temperature during play and lower quality on its own.
+    /// Off: only the starting quality is chosen; nothing changes mid-game.
+    public var liveTuningEnabled: Bool {
+        didSet { persist() }
+    }
 
     private struct StoredPrefs: Codable {
         var circularCacheLimit: VFSCacheLimitOption
@@ -54,6 +59,7 @@ public final class AppSettingsStore {
         var videoFilterNearest: Bool?
         var autoOptimizeEnabled: Bool?
         var ps1EngineChoice: PS1EngineChoice?
+        var liveTuningEnabled: Bool?
     }
 
     private let prefsURL: URL
@@ -75,6 +81,7 @@ public final class AppSettingsStore {
             self.videoFilterNearest = decoded.videoFilterNearest ?? true
             self.autoOptimizeEnabled = decoded.autoOptimizeEnabled ?? true
             self.ps1EngineChoice = decoded.ps1EngineChoice ?? .automatic
+            self.liveTuningEnabled = decoded.liveTuningEnabled ?? true
         } else {
             self.circularCacheLimit = .threeGB
             self.defaultBlockSize = .fourMB
@@ -87,6 +94,7 @@ public final class AppSettingsStore {
             self.videoFilterNearest = true
             self.autoOptimizeEnabled = true
             self.ps1EngineChoice = .automatic
+            self.liveTuningEnabled = true
         }
     }
 
@@ -162,7 +170,8 @@ public final class AppSettingsStore {
             touchControlsAutoHide: touchControlsAutoHide,
             videoFilterNearest: videoFilterNearest,
             autoOptimizeEnabled: autoOptimizeEnabled,
-            ps1EngineChoice: ps1EngineChoice
+            ps1EngineChoice: ps1EngineChoice,
+            liveTuningEnabled: liveTuningEnabled
         )
         if let data = try? JSONEncoder().encode(payload) {
             try? data.write(to: prefsURL, options: .atomic)
