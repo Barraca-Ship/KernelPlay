@@ -120,7 +120,7 @@ public final class TelegramDirectTransport: CloudRangeTransportProvider, @unchec
         if res.statusCode == 206 && res.bytesRead > 0 {
             return TransportRangeResponse(
                 statusCode: 206,
-                bytesReceived: res.bytesRead,
+                bytesReceived: UInt64(res.bytesRead),
                 cancelled: false,
                 errorMessage: nil
             )
@@ -129,7 +129,7 @@ public final class TelegramDirectTransport: CloudRangeTransportProvider, @unchec
         let cancelled = (res.errorMessage?.localizedCaseInsensitiveContains("cancel") ?? false)
         return TransportRangeResponse(
             statusCode: res.statusCode,
-            bytesReceived: max(0, res.bytesRead),
+            bytesReceived: UInt64(max(0, res.bytesRead)),
             cancelled: cancelled,
             errorMessage: res.errorMessage ?? "Error de lectura MTProto"
         )
