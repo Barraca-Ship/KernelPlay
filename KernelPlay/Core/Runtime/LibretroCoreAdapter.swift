@@ -436,6 +436,18 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         }
     }
 
+    /// Maps the running core's memory for local achievement packs (shared with RetroAchievements
+    /// when both run). Returns 0 on success, -2 while the core has no readable memory yet.
+    public func attachLocalAchievements(consoleID: UInt32) -> Int32 {
+        stateLock.lock()
+        let instance = coreVTableBox?.vtable.instance
+        stateLock.unlock()
+        guard var hooks = achievementHooks, let instance else { return -1 }
+        return withUnsafePointer(to: &hooks) { hooksPtr in
+            kp_local_ach_attach_core(UnsafeMutableRawPointer(instance), UnsafeRawPointer(hooksPtr), consoleID)
+        }
+    }
+
     /// RetroAchievements hash of the ROM, read through the same CloudStream used by the core.
     public func retroAchievementsHash(consoleID: UInt32, fileExtension: String) async -> String? {
         stateLock.lock()

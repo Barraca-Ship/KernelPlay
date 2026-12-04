@@ -44,6 +44,12 @@ struct KernelPlayApp: App {
                         _ = try? SkinStore.shared.importSkin(from: url)
                         return
                     }
+                    if url.pathExtension.lowercased() == AchievementPack.fileExtension {
+                        if (try? AchievementPackStore.shared.importPack(from: url)) != nil {
+                            LocalAchievementsRuntime.shared.reloadPacks()
+                        }
+                        return
+                    }
                     Task { await LocalLibrary.shared.importFiles([url]) }
                 }
                 // Spotlight results and Handoff open the game straight away.

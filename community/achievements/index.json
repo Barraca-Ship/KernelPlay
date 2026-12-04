@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "packs": [
+    {
+      "id": "kp.snes.super-mario-world",
+      "console": "snes",
+      "title": "Super Mario World",
+      "author": "KernelPlay",
+      "achievements": 15,
+      "points": 215,
+      "version": 1,
+      "license": "CC0 1.0",
+      "file": "../../Resources/AchievementPacks/kp.snes.super-mario-world.kplogros"
+    },
+    {
+      "id": "kp.snes.super-metroid",
+      "console": "snes",
+      "title": "Super Metroid",
+      "author": "KernelPlay",
+      "achievements": 19,
+      "points": 255,
+      "version": 1,
+      "license": "CC0 1.0",
+      "file": "../../Resources/AchievementPacks/kp.snes.super-metroid.kplogros"
+    },
+    {
+      "id": "kp.snes.zelda-a-link-to-the-past",
+      "console": "snes",
+      "title": "The Legend of Zelda: A Link to the Past",
+      "author": "KernelPlay",
+      "achievements": 15,
+      "points": 250,
+      "version": 1,
+      "license": "CC0 1.0",
+      "file": "../../Resources/AchievementPacks/kp.snes.zelda-a-link-to-the-past.kplogros"
+    }
+  ]
+}

@@ -6,6 +6,7 @@
 #include "rc_consoles.h"
 #include "rc_hash.h"
 #include "rc_libretro.h"
+#include "rc_runtime.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -28,6 +29,17 @@ static KPEmulatorCoreHandle g_instance = NULL;
 static KPCoreAchievementHooks g_hooks;
 static rc_libretro_memory_regions_t g_regions;
 static int g_attached = 0;
+/// Who keeps the memory map alive: RetroAchievements (rc_client) and/or the local packs runtime.
+enum { KP_MEM_USER_RA = 1, KP_MEM_USER_LOCAL = 2 };
+static uint32_t g_mem_users = 0;
+
+/// Local achievement packs (no server): rc_runtime evaluated on every emulated frame.
+static rc_runtime_t* g_local_runtime = NULL;
+static void* g_local_context = NULL;
+static kp_local_ach_fn g_local_unlock = NULL;
+#define KP_LOCAL_MAX_TRIGGERED 64
+static uint32_t g_local_triggered[KP_LOCAL_MAX_TRIGGERED];
+static uint32_t g_local_triggered_count = 0;
 
 static void kp_ra_init_lock(void) {
     pthread_mutexattr_t attr;
@@ -67,11 +79,43 @@ static uint32_t kp_ra_read_memory(uint32_t address, uint8_t* buffer, uint32_t nu
     return rc_libretro_memory_read(&g_regions, address, buffer, num_bytes);
 }
 
+static uint32_t RC_CCONV kp_local_peek(uint32_t address, uint32_t num_bytes, void* ud) {
+    (void)ud;
+    uint8_t buffer[4] = {0, 0, 0, 0};
+    if (num_bytes > 4) num_bytes = 4;
+    if (!g_attached || rc_libretro_memory_read(&g_regions, address, buffer, num_bytes) != num_bytes) return 0;
+    switch (num_bytes) {
+        case 1: return buffer[0];
+        case 2: return (uint32_t)buffer[0] | ((uint32_t)buffer[1] << 8);
+        case 3: return (uint32_t)buffer[0] | ((uint32_t)buffer[1] << 8) | ((uint32_t)buffer[2] << 16);
+        default:
+            return (uint32_t)buffer[0] | ((uint32_t)buffer[1] << 8) | ((uint32_t)buffer[2] << 16)
+                | ((uint32_t)buffer[3] << 24);
+    }
+}
+
+static void RC_CCONV kp_local_event(const rc_runtime_event_t* event) {
+    if (!event || event->type != RC_RUNTIME_EVENT_ACHIEVEMENT_TRIGGERED) return;
+    if (g_local_triggered_count < KP_LOCAL_MAX_TRIGGERED) {
+        g_local_triggered[g_local_triggered_count++] = event->id;
+    }
+}
+
 static void kp_ra_on_frame(void* context) {
     (void)context;
     kp_ra_lock();
-    if (g_client && g_attached) {
+    if (g_client && g_attached && (g_mem_users & KP_MEM_USER_RA)) {
         rc_client_do_frame(g_client);
+    }
+    if (g_local_runtime && g_attached && (g_mem_users & KP_MEM_USER_LOCAL)) {
+        g_local_triggered_count = 0;
+        rc_runtime_do_frame(g_local_runtime, kp_local_event, kp_local_peek, NULL, NULL);
+        // Triggered achievements are unlocked for good: stop evaluating them.
+        for (uint32_t i = 0; i < g_local_triggered_count; i++) {
+            rc_runtime_deactivate_achievement(g_local_runtime, g_local_triggered[i]);
+            if (g_local_unlock) g_local_unlock(g_local_context, g_local_triggered[i]);
+        }
+        g_local_triggered_count = 0;
     }
     kp_ra_unlock();
 }
@@ -205,12 +249,22 @@ int32_t kp_ra_create(void* context, kp_ra_http_fn http, kp_ra_event_fn event, kp
     return 0;
 }
 
-int32_t kp_ra_attach_core(void* instance, const void* hooks, uint32_t ra_console_id) {
+static int32_t kp_mem_attach(void* instance, const void* hooks, uint32_t console_id, uint32_t user) {
     if (!instance || !hooks) return -1;
     const KPCoreAchievementHooks* core_hooks = (const KPCoreAchievementHooks*)hooks;
     if (!core_hooks->get_memory_region || !core_hooks->set_frame_callback) return -1;
 
     kp_ra_lock();
+    if (g_attached && g_instance == (KPEmulatorCoreHandle)instance) {
+        // Already mapped for the other user (RA or local packs): share it.
+        g_mem_users |= user;
+        kp_ra_unlock();
+        return 0;
+    }
+    if (g_attached) {
+        rc_libretro_memory_destroy(&g_regions);
+        g_attached = 0;
+    }
     g_instance = (KPEmulatorCoreHandle)instance;
     g_hooks = *core_hooks;
     memset(&g_regions, 0, sizeof(g_regions));
@@ -219,17 +273,22 @@ int32_t kp_ra_attach_core(void* instance, const void* hooks, uint32_t ra_console
     if (g_hooks.get_memory_map) {
         mmap = (const struct retro_memory_map*)g_hooks.get_memory_map(g_instance);
     }
-    if (!rc_libretro_memory_init(&g_regions, mmap, kp_ra_core_memory_info, ra_console_id)) {
+    if (!rc_libretro_memory_init(&g_regions, mmap, kp_ra_core_memory_info, console_id)) {
         g_instance = NULL;
         memset(&g_hooks, 0, sizeof(g_hooks));
         kp_ra_unlock();
         return -2;
     }
     g_attached = 1;
+    g_mem_users = user;
     kp_ra_unlock();
 
     core_hooks->set_frame_callback((KPEmulatorCoreHandle)instance, kp_ra_on_frame, NULL);
     return 0;
+}
+
+int32_t kp_ra_attach_core(void* instance, const void* hooks, uint32_t ra_console_id) {
+    return kp_mem_attach(instance, hooks, ra_console_id, KP_MEM_USER_RA);
 }
 
 void kp_ra_detach_core(void) {
@@ -247,9 +306,19 @@ void kp_ra_detach_core(void) {
         rc_libretro_memory_destroy(&g_regions);
     }
     g_attached = 0;
+    g_mem_users = 0;
     g_instance = NULL;
     memset(&g_hooks, 0, sizeof(g_hooks));
     kp_ra_unlock();
+}
+
+/// Drops one user of the memory map; the map is released when nobody needs it anymore.
+static void kp_mem_release(uint32_t user) {
+    kp_ra_lock();
+    g_mem_users &= ~user;
+    const int last = g_mem_users == 0;
+    kp_ra_unlock();
+    if (last) kp_ra_detach_core();
 }
 
 void kp_ra_begin(const char* username, const char* token, const char* hash) {
@@ -270,7 +339,7 @@ void kp_ra_idle(void) {
 }
 
 void kp_ra_destroy(void) {
-    kp_ra_detach_core();
+    kp_mem_release(KP_MEM_USER_RA);
     kp_ra_lock();
     if (g_client) {
         rc_client_unload_game(g_client);
@@ -316,6 +385,83 @@ void kp_ra_game_title(char* buffer, size_t buffer_size) {
     kp_ra_unlock();
 }
 
+// MARK: - Local achievement packs
+
+int32_t kp_local_ach_begin(void* context, kp_local_ach_fn on_unlock) {
+    kp_ra_lock();
+    if (g_local_runtime) {
+        rc_runtime_destroy(g_local_runtime);
+        g_local_runtime = NULL;
+    }
+    g_local_runtime = rc_runtime_alloc();
+    g_local_context = context;
+    g_local_unlock = on_unlock;
+    const int32_t ok = g_local_runtime ? 0 : -1;
+    kp_ra_unlock();
+    return ok;
+}
+
+int32_t kp_local_ach_attach_core(void* instance, const void* hooks, uint32_t console_id) {
+    return kp_mem_attach(instance, hooks, console_id, KP_MEM_USER_LOCAL);
+}
+
+int32_t kp_local_ach_activate(uint32_t id, const char* trigger) {
+    if (!trigger) return -1;
+    kp_ra_lock();
+    int32_t result = -1;
+    if (g_local_runtime) {
+        result = (int32_t)rc_runtime_activate_achievement(g_local_runtime, id, trigger, NULL, 0);
+    }
+    kp_ra_unlock();
+    return result;
+}
+
+void kp_local_ach_deactivate(uint32_t id) {
+    kp_ra_lock();
+    if (g_local_runtime) rc_runtime_deactivate_achievement(g_local_runtime, id);
+    kp_ra_unlock();
+}
+
+void kp_local_ach_reset(void) {
+    kp_ra_lock();
+    if (g_local_runtime) rc_runtime_reset(g_local_runtime);
+    kp_ra_unlock();
+}
+
+void kp_local_ach_end(void) {
+    kp_ra_lock();
+    const int had_runtime = g_local_runtime != NULL;
+    if (g_local_runtime) {
+        rc_runtime_destroy(g_local_runtime);
+        g_local_runtime = NULL;
+    }
+    g_local_unlock = NULL;
+    g_local_context = NULL;
+    const int was_user = (g_mem_users & KP_MEM_USER_LOCAL) != 0;
+    kp_ra_unlock();
+    if (had_runtime || was_user) kp_mem_release(KP_MEM_USER_LOCAL);
+}
+
+int32_t kp_local_ach_validate(const char* trigger) {
+    if (!trigger || !*trigger) return -1;
+    return (int32_t)rc_trigger_size(trigger);
+}
+
+uint32_t kp_mem_total_size(void) {
+    kp_ra_lock();
+    const uint32_t size = g_attached ? (uint32_t)g_regions.total_size : 0;
+    kp_ra_unlock();
+    return size;
+}
+
+uint32_t kp_mem_read(uint32_t address, uint8_t* buffer, uint32_t num_bytes) {
+    if (!buffer || num_bytes == 0) return 0;
+    kp_ra_lock();
+    const uint32_t read = g_attached ? rc_libretro_memory_read(&g_regions, address, buffer, num_bytes) : 0;
+    kp_ra_unlock();
+    return read;
+}
+
 // MARK: - Hashing through CloudStreamVFS
 
 typedef struct {
@@ -325,6 +471,8 @@ typedef struct {
 
 static CSStreamVTable g_hash_stream;
 static char g_hash_path[512];
+/// RetroAchievements and the local packs may hash the same ROM at once: one hash at a time.
+static pthread_mutex_t g_hash_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void* RC_CCONV kp_ra_hash_open(const char* path_utf8) {
     if (!path_utf8 || strcmp(path_utf8, g_hash_path) != 0 || !g_hash_stream.read || !g_hash_stream.get_size) {
@@ -376,6 +524,7 @@ int32_t kp_ra_hash_rom(const void* stream_vtable, const char* virtual_path, uint
     if (!stream_vtable || !virtual_path || !out_hash) return 0;
     out_hash[0] = '\0';
 
+    pthread_mutex_lock(&g_hash_lock);
     g_hash_stream = *(const CSStreamVTable*)stream_vtable;
     snprintf(g_hash_path, sizeof(g_hash_path), "%s", virtual_path);
 
@@ -393,5 +542,6 @@ int32_t kp_ra_hash_rom(const void* stream_vtable, const char* virtual_path, uint
 
     memset(&g_hash_stream, 0, sizeof(g_hash_stream));
     g_hash_path[0] = '\0';
+    pthread_mutex_unlock(&g_hash_lock);
     return ok ? 1 : 0;
 }

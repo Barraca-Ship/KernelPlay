@@ -1,0 +1,138 @@
+{
+  "achievements": [
+    {
+      "description": "Consigue la primera espada.",
+      "id": 1,
+      "points": 5,
+      "symbol": "shield.fill",
+      "title": "Es peligroso ir solo",
+      "trigger": "0xHf359>=1_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Consigue el arco.",
+      "id": 2,
+      "points": 5,
+      "symbol": "scope",
+      "title": "Arquero",
+      "trigger": "0xHf340>=1_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Consigue las botas de Pegaso.",
+      "id": 3,
+      "points": 10,
+      "symbol": "figure.run",
+      "title": "A toda velocidad",
+      "trigger": "0xHf355=1_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Consigue el Colgante del Valor.",
+      "id": 4,
+      "points": 10,
+      "symbol": "seal.fill",
+      "title": "Valor",
+      "trigger": "0xOf374=1_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Consigue los tres colgantes.",
+      "id": 5,
+      "points": 15,
+      "symbol": "seal.fill",
+      "title": "Tres colgantes",
+      "trigger": "0xHf374=7_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Consigue la Espada Maestra.",
+      "id": 6,
+      "points": 20,
+      "symbol": "bolt.shield.fill",
+      "title": "Espada maestra",
+      "trigger": "0xHf359>=2_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Consigue el gancho.",
+      "id": 7,
+      "points": 10,
+      "symbol": "link",
+      "title": "Gancho",
+      "trigger": "0xHf342=1_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Consigue las aletas.",
+      "id": 8,
+      "points": 10,
+      "symbol": "drop.fill",
+      "title": "Nadador",
+      "trigger": "0xHf356=1_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Consigue la Perla de Luna.",
+      "id": 9,
+      "points": 10,
+      "symbol": "moon.fill",
+      "title": "Perla lunar",
+      "trigger": "0xHf357=1_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Consigue los guantes de titán.",
+      "id": 10,
+      "points": 15,
+      "symbol": "hand.raised.fill",
+      "title": "Fuerza de titán",
+      "trigger": "0xHf354=2_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Rescata a la primera doncella.",
+      "id": 11,
+      "points": 10,
+      "symbol": "diamond.fill",
+      "title": "Primer cristal",
+      "trigger": "0xHf37a>=1_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Consigue los siete cristales.",
+      "id": 12,
+      "points": 30,
+      "symbol": "diamond.fill",
+      "title": "Siete cristales",
+      "trigger": "0xHf37a=127_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Consigue la espada dorada.",
+      "id": 13,
+      "points": 25,
+      "symbol": "sparkles",
+      "title": "Espada dorada",
+      "trigger": "0xHf359>=4_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Llega a 20 corazones.",
+      "id": 14,
+      "points": 25,
+      "symbol": "heart.fill",
+      "title": "Corazón de héroe",
+      "trigger": "0xHf36c>=160_0xH0010>=7_0xH0010<=9"
+    },
+    {
+      "description": "Termina el juego.",
+      "id": 15,
+      "points": 50,
+      "symbol": "triangle.fill",
+      "title": "La Trifuerza",
+      "trigger": "0xH0010=25"
+    }
+  ],
+  "author": "KernelPlay",
+  "console": "snes",
+  "format": 1,
+  "hashes": [],
+  "id": "kp.snes.zelda-a-link-to-the-past",
+  "license": "CC0 1.0",
+  "source": "Logros creados para KernelPlay. Direcciones de memoria verificadas con los clientes de Archipelago (licencia MIT) y los mapas de RAM públicos del juego.",
+  "title": "The Legend of Zelda: A Link to the Past",
+  "titles": [
+    "The Legend of Zelda: A Link to the Past",
+    "Legend of Zelda, The - A Link to the Past",
+    "Zelda no Densetsu - Kamigami no Triforce"
+  ],
+  "version": 1
+}

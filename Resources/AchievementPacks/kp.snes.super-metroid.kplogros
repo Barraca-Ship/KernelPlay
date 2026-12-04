@@ -1,0 +1,170 @@
+{
+  "achievements": [
+    {
+      "description": "Consigue la Morfosfera.",
+      "id": 1,
+      "points": 5,
+      "symbol": "circle.fill",
+      "title": "Rodar",
+      "trigger": "0xO09a4=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue las Bombas.",
+      "id": 2,
+      "points": 5,
+      "symbol": "burst.fill",
+      "title": "Primeras bombas",
+      "trigger": "0xQ09a5=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue el Rayo de carga.",
+      "id": 3,
+      "points": 5,
+      "symbol": "bolt.fill",
+      "title": "Carga",
+      "trigger": "0xQ09a9=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue las Botas de salto.",
+      "id": 4,
+      "points": 5,
+      "symbol": "arrow.up",
+      "title": "Salto alto",
+      "trigger": "0xM09a5=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue el Acelerador.",
+      "id": 5,
+      "points": 10,
+      "symbol": "hare.fill",
+      "title": "Velocista",
+      "trigger": "0xR09a5=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue el Rayo de hielo.",
+      "id": 6,
+      "points": 10,
+      "symbol": "snowflake",
+      "title": "Frío",
+      "trigger": "0xN09a8=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue el Rayo de onda.",
+      "id": 7,
+      "points": 10,
+      "symbol": "waveform",
+      "title": "Onda",
+      "trigger": "0xM09a8=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue el Traje Varia.",
+      "id": 8,
+      "points": 10,
+      "symbol": "thermometer.sun.fill",
+      "title": "Calor",
+      "trigger": "0xM09a4=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue el Rayo enganche.",
+      "id": 9,
+      "points": 10,
+      "symbol": "link",
+      "title": "Enganche",
+      "trigger": "0xS09a5=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue el Visor de rayos X.",
+      "id": 10,
+      "points": 10,
+      "symbol": "eye.fill",
+      "title": "Rayos X",
+      "trigger": "0xT09a5=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue el Traje de gravedad.",
+      "id": 11,
+      "points": 15,
+      "symbol": "drop.fill",
+      "title": "Gravedad cero",
+      "trigger": "0xR09a4=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue el Salto espacial.",
+      "id": 12,
+      "points": 15,
+      "symbol": "sparkles",
+      "title": "Salto espacial",
+      "trigger": "0xN09a5=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue el Ataque giratorio.",
+      "id": 13,
+      "points": 15,
+      "symbol": "tornado",
+      "title": "Torbellino",
+      "trigger": "0xP09a4=1_0xH0998=8"
+    },
+    {
+      "description": "Consigue el Rayo de plasma.",
+      "id": 14,
+      "points": 15,
+      "symbol": "bolt.horizontal.fill",
+      "title": "Plasma",
+      "trigger": "0xP09a8=1_0xH0998=8"
+    },
+    {
+      "description": "Derrota a Kraid.",
+      "id": 15,
+      "points": 15,
+      "symbol": "flag.checkered",
+      "title": "Kraid",
+      "trigger": "0xMd829=1_0xH0998=8"
+    },
+    {
+      "description": "Derrota a Phantoon.",
+      "id": 16,
+      "points": 15,
+      "symbol": "flag.checkered",
+      "title": "Phantoon",
+      "trigger": "0xMd82b=1_0xH0998=8"
+    },
+    {
+      "description": "Derrota a Draygon.",
+      "id": 17,
+      "points": 15,
+      "symbol": "flag.checkered",
+      "title": "Draygon",
+      "trigger": "0xMd82c=1_0xH0998=8"
+    },
+    {
+      "description": "Derrota a Ridley.",
+      "id": 18,
+      "points": 20,
+      "symbol": "flag.checkered",
+      "title": "Ridley",
+      "trigger": "0xMd82a=1_0xH0998=8"
+    },
+    {
+      "description": "Derrota a los cuatro jefes principales.",
+      "id": 19,
+      "points": 50,
+      "symbol": "crown.fill",
+      "title": "Cazador",
+      "trigger": "0xMd829=1_0xMd82a=1_0xMd82b=1_0xMd82c=1_0xH0998=8"
+    }
+  ],
+  "author": "KernelPlay",
+  "console": "snes",
+  "format": 1,
+  "hashes": [
+    "21f3e98df4780ee1c667b84e57d88675"
+  ],
+  "id": "kp.snes.super-metroid",
+  "license": "CC0 1.0",
+  "source": "Logros creados para KernelPlay. Direcciones de memoria verificadas con los clientes de Archipelago (licencia MIT) y los mapas de RAM públicos del juego.",
+  "title": "Super Metroid",
+  "titles": [
+    "Super Metroid"
+  ],
+  "version": 1
+}

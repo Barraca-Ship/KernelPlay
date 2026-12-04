@@ -1,0 +1,139 @@
+{
+  "achievements": [
+    {
+      "description": "Completa tu primera salida.",
+      "id": 1,
+      "points": 5,
+      "symbol": "flag.fill",
+      "title": "Primer paso",
+      "trigger": "0xH1f2e>=1_0xH0100=14"
+    },
+    {
+      "description": "Consigue la capa.",
+      "id": 2,
+      "points": 5,
+      "symbol": "wind",
+      "title": "Plumas al viento",
+      "trigger": "0xH0019=2_0xH0100=20"
+    },
+    {
+      "description": "Consigue la flor de fuego.",
+      "id": 3,
+      "points": 5,
+      "symbol": "flame.fill",
+      "title": "Manos ardientes",
+      "trigger": "0xH0019=3_0xH0100=20"
+    },
+    {
+      "description": "Monta en Yoshi.",
+      "id": 4,
+      "points": 5,
+      "symbol": "hare.fill",
+      "title": "Compañero verde",
+      "trigger": "0xH187a>=1_0xH0100=20"
+    },
+    {
+      "description": "Activa el palacio del interruptor amarillo.",
+      "id": 5,
+      "points": 10,
+      "symbol": "square.fill",
+      "title": "Interruptor amarillo",
+      "trigger": "0xH1f28=1_0xH0100=14"
+    },
+    {
+      "description": "Activa el palacio del interruptor verde.",
+      "id": 6,
+      "points": 10,
+      "symbol": "square.fill",
+      "title": "Interruptor verde",
+      "trigger": "0xH1f27=1_0xH0100=14"
+    },
+    {
+      "description": "Activa el palacio del interruptor rojo.",
+      "id": 7,
+      "points": 10,
+      "symbol": "square.fill",
+      "title": "Interruptor rojo",
+      "trigger": "0xH1f2a=1_0xH0100=14"
+    },
+    {
+      "description": "Activa el palacio del interruptor azul.",
+      "id": 8,
+      "points": 10,
+      "symbol": "square.fill",
+      "title": "Interruptor azul",
+      "trigger": "0xH1f29=1_0xH0100=14"
+    },
+    {
+      "description": "Completa 24 salidas.",
+      "id": 9,
+      "points": 10,
+      "symbol": "map.fill",
+      "title": "Viajero",
+      "trigger": "0xH1f2e>=24_0xH0100=14"
+    },
+    {
+      "description": "Completa 48 salidas.",
+      "id": 10,
+      "points": 15,
+      "symbol": "map.fill",
+      "title": "Medio mapa",
+      "trigger": "0xH1f2e>=48_0xH0100=14"
+    },
+    {
+      "description": "Llega al Valle de Bowser.",
+      "id": 11,
+      "points": 15,
+      "symbol": "mountain.2.fill",
+      "title": "Valle oscuro",
+      "trigger": "0xH1f11=4_0xH0100=14"
+    },
+    {
+      "description": "Entra en el Mundo Estrella.",
+      "id": 12,
+      "points": 15,
+      "symbol": "star.fill",
+      "title": "Camino de estrellas",
+      "trigger": "0xH1f11=6_0xH0100=14"
+    },
+    {
+      "description": "Llega al Mundo Especial.",
+      "id": 13,
+      "points": 25,
+      "symbol": "sparkles",
+      "title": "Mundo especial",
+      "trigger": "0xH1f11=5_0xH0100=14"
+    },
+    {
+      "description": "Acumula 99 vidas.",
+      "id": 14,
+      "points": 25,
+      "symbol": "heart.fill",
+      "title": "Vidas de sobra",
+      "trigger": "0xH0dbe>=98"
+    },
+    {
+      "description": "Completa todas las salidas del juego.",
+      "id": 15,
+      "points": 50,
+      "symbol": "crown.fill",
+      "title": "Las 96 salidas",
+      "trigger": "0xH1f2e>=96_0xH0100=14"
+    }
+  ],
+  "author": "KernelPlay",
+  "console": "snes",
+  "format": 1,
+  "hashes": [
+    "cdd3c8c37322978ca8669b34bc89c804"
+  ],
+  "id": "kp.snes.super-mario-world",
+  "license": "CC0 1.0",
+  "source": "Logros creados para KernelPlay. Direcciones de memoria verificadas con los clientes de Archipelago (licencia MIT) y los mapas de RAM públicos del juego.",
+  "title": "Super Mario World",
+  "titles": [
+    "Super Mario World",
+    "Super Mario World - Super Mario Bros. 4"
+  ],
+  "version": 1
+}

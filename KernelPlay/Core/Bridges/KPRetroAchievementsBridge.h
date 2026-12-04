@@ -86,6 +86,41 @@ int32_t kp_ra_game_summary(uint32_t* out_game_id, uint32_t* out_unlocked, uint32
 /// Title of the loaded game copied into `buffer` (empty when none).
 void kp_ra_game_title(char* buffer, size_t buffer_size);
 
+// MARK: - Local achievement packs (no account, no server)
+//
+// Achievements bundled with the app or imported by the user, written in the rcheevos condition
+// syntax and evaluated on-device with rc_runtime. They share the memory map with rc_client, so
+// both can run at the same time.
+
+/// Fired on the emulation thread when a local achievement triggers (it is deactivated first).
+typedef void (*kp_local_ach_fn)(void* context, uint32_t achievement_id);
+
+/// Creates (or recreates) the local runtime. Returns 0 on success.
+int32_t kp_local_ach_begin(void* context, kp_local_ach_fn on_unlock);
+
+/// Maps the core memory for `console_id` (rcheevos console id), same contract as
+/// `kp_ra_attach_core`. Returns 0 on success, -1 bad args, -2 no readable memory yet.
+int32_t kp_local_ach_attach_core(void* instance, const void* hooks, uint32_t console_id);
+
+/// Starts evaluating `trigger` under `id`. Returns 0 (RC_OK) or a negative rc_error code.
+int32_t kp_local_ach_activate(uint32_t id, const char* trigger);
+void kp_local_ach_deactivate(uint32_t id);
+
+/// Resets hit counts and delta values, e.g. after a save state was loaded.
+void kp_local_ach_reset(void);
+
+/// Destroys the local runtime and releases its hold on the memory map.
+void kp_local_ach_end(void);
+
+/// Parses `trigger` without activating it. Returns its size (> 0) or a negative rc_error code.
+int32_t kp_local_ach_validate(const char* trigger);
+
+/// Size of the mapped memory (rcheevos address space), 0 when nothing is mapped.
+uint32_t kp_mem_total_size(void);
+
+/// Copies `num_bytes` starting at `address` (rcheevos address space). Returns the bytes read.
+uint32_t kp_mem_read(uint32_t address, uint8_t* buffer, uint32_t num_bytes);
+
 #ifdef __cplusplus
 }
 #endif

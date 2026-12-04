@@ -45,6 +45,7 @@ public struct GameSessionView: View {
     @State private var showSaveStates: Bool = false
     @State private var showCheats: Bool = false
     @State private var showNetplay: Bool = false
+    @State private var showGameAchievements: Bool = false
 
     public init(game: Game) {
         self.game = game
@@ -130,6 +131,9 @@ public struct GameSessionView: View {
         }
         .sheet(isPresented: $showCheats) {
             CheatsSheet(game: game, onApply: { gameplay.applyCheats() }, isLocked: isHardcoreLocked)
+        }
+        .sheet(isPresented: $showGameAchievements) {
+            InGameAchievementsSheet(game: game)
         }
         .sheet(isPresented: $showNetplay) {
             NetplaySheet(netplay: gameplay.netplay) {
@@ -731,6 +735,13 @@ public struct GameSessionView: View {
                         }
                     }
 
+                    if gameplay.isAttached, game.console.rcheevosConsoleID != nil {
+                        KernelGlassPillButton(title: "Logros del juego", systemImage: "trophy.fill") {
+                            showGameAchievements = true
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+
                     KernelGlassPillButton(title: "Ajustes de núcleo y caché", systemImage: "slider.horizontal.3") {
                         showQuickSettings = true
                     }
@@ -962,6 +973,9 @@ public struct GameSessionView: View {
                 Task { @MainActor in
                     await RetroAchievementsRuntime.shared.start(game: sessionGame, core: libretroCore)
                 }
+                Task { @MainActor in
+                    await LocalAchievementsRuntime.shared.start(game: sessionGame, core: libretroCore)
+                }
                 gameplay.attach(core: libretroCore, hardcore: isHardcoreLocked)
                 gameplay.onMenuRequest = {
                     Task { await openPauseOverlay() }
@@ -1125,6 +1139,7 @@ public struct GameSessionView: View {
         endPlaytimeTracking()
         await gameplay.detach()
         RetroAchievementsRuntime.shared.stop()
+        LocalAchievementsRuntime.shared.stop()
         GameOptimizer.shared.endSession()
 
         if let activeCore = coreLifecycleManager.activeCore {

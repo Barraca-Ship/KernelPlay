@@ -193,6 +193,7 @@ final class GameplaySession {
         }
         do {
             try await core.loadState(from: url)
+            LocalAchievementsRuntime.shared.didRestoreState()
             showToast("\(slot.title) cargado")
             return true
         } catch {

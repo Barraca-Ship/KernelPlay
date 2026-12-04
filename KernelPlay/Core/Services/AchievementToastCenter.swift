@@ -7,6 +7,8 @@ public struct AchievementToast: Identifiable, Equatable, Sendable {
     public enum Source: Equatable, Sendable {
         case kernel(points: Int)
         case retroAchievements(points: Int, hardcore: Bool)
+        /// Local achievement pack (bundled or imported), evaluated on-device.
+        case pack(points: Int)
     }
 
     public let id = UUID()
@@ -94,6 +96,7 @@ private struct AchievementToastBanner: View {
         case .kernel(let points): return "Hito KernelPlay · \(points) pts"
         case .retroAchievements(let points, let hardcore):
             return "RetroAchievements · \(points) pts" + (hardcore ? " · Hardcore" : "")
+        case .pack(let points): return "Logro del juego · \(points) pts"
         }
     }
 

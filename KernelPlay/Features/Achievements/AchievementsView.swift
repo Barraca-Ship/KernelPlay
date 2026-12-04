@@ -7,6 +7,7 @@ public struct AchievementsView: View {
         case general = "General"
         case consoles = "Consolas"
         case games = "Juegos"
+        case packs = "Packs"
         case retro = "RetroAchievements"
 
         var id: String { rawValue }
@@ -67,6 +68,8 @@ public struct AchievementsView: View {
                         consolesSection(context: context)
                     case .games:
                         gamesSection(context: context)
+                    case .packs:
+                        AchievementPacksSection()
                     case .retro:
                         retroAchievementsSection
                     }
