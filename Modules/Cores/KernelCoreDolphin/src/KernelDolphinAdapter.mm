@@ -1,4 +1,6 @@
 #include "kernel_core_abi.h"
+#include "kernel_core_achievements.h"
+#include "libretro.h"
 #include "Common/KernelDolphinHooks.h"
 
 #import <Foundation/Foundation.h>
@@ -42,6 +44,7 @@
 #include "Core/Core.h"
 #include "Core/DolphinAnalytics.h"
 #include "Core/HW/GCPad.h"
+#include "Core/HW/Memmap.h"
 #include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/Wiimote.h"
 #include "Core/HW/WiimoteEmu/WiimoteEmu.h"
@@ -807,6 +810,81 @@ void dolphin_set_core_option(KPEmulatorCoreHandle handle, const char* key, const
 }
 
 }  // namespace
+
+// MARK: - RetroAchievements memory hooks
+
+namespace
+{
+constexpr uint32_t kRetroMemorySystemRAM = 2;  // RETRO_MEMORY_SYSTEM_RAM
+
+retro_memory_descriptor g_ach_descriptors[2];
+retro_memory_map g_ach_memory_map{};
+
+/// GameCube MEM1 (24 MB at 0x80000000) and, on Wii, MEM2 (64 MB at 0x90000000), laid out the
+/// way rcheevos maps console addresses (`rc_consoles` GameCube/Wii regions). Dolphin keeps
+/// emulated RAM in guest (big-endian) byte order, which is what RetroAchievements sets expect.
+const void* dolphin_ach_get_memory_map(KPEmulatorCoreHandle)
+{
+  auto& system = Core::System::GetInstance();
+  if (!Core::IsRunning(system))
+    return nullptr;
+  auto& memory = system.GetMemory();
+  u8* ram = memory.GetRAM();
+  if (!ram || memory.GetRamSizeReal() == 0)
+    return nullptr;
+
+  std::memset(g_ach_descriptors, 0, sizeof(g_ach_descriptors));
+  unsigned count = 0;
+  g_ach_descriptors[count].ptr = ram;
+  g_ach_descriptors[count].start = 0x80000000;
+  g_ach_descriptors[count].len = memory.GetRamSizeReal();
+  ++count;
+
+  u8* exram = memory.GetEXRAM();
+  if (system.IsWii() && exram && memory.GetExRamSizeReal() > 0)
+  {
+    g_ach_descriptors[count].ptr = exram;
+    g_ach_descriptors[count].start = 0x90000000;
+    g_ach_descriptors[count].len = memory.GetExRamSizeReal();
+    ++count;
+  }
+
+  g_ach_memory_map.descriptors = g_ach_descriptors;
+  g_ach_memory_map.num_descriptors = count;
+  return &g_ach_memory_map;
+}
+
+int32_t dolphin_ach_get_memory_region(KPEmulatorCoreHandle, uint32_t retro_memory_id, uint8_t** out_data,
+                                      size_t* out_size)
+{
+  if (!out_data || !out_size || retro_memory_id != kRetroMemorySystemRAM)
+    return -1;
+  auto& system = Core::System::GetInstance();
+  if (!Core::IsRunning(system))
+    return -1;
+  auto& memory = system.GetMemory();
+  if (!memory.GetRAM() || memory.GetRamSizeReal() == 0)
+    return -1;
+  *out_data = memory.GetRAM();
+  *out_size = memory.GetRamSizeReal();
+  return 0;
+}
+
+void dolphin_ach_set_frame_callback(KPEmulatorCoreHandle, void (*on_frame)(void* context), void* context)
+{
+  kp_dolphin_set_frame_callback(on_frame, context);
+}
+}  // namespace
+
+extern "C" __attribute__((visibility("default"))) int32_t kp_core_achievement_hooks(KPCoreAchievementHooks* out_hooks)
+{
+  if (!out_hooks)
+    return -1;
+  out_hooks->get_memory_map = &dolphin_ach_get_memory_map;
+  out_hooks->get_memory_region = &dolphin_ach_get_memory_region;
+  out_hooks->set_frame_callback = &dolphin_ach_set_frame_callback;
+  return 0;
+}
 
 extern "C" int32_t kp_create_emulator_core(const KPCoreInitParams* params, KPEmulatorCoreVTable* out_vtable)
 {

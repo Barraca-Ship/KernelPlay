@@ -279,4 +279,28 @@ size_t kp_dolphin_audio_push(const int16_t* stereo_frames, size_t frame_count)
   return fn(ctx, stereo_frames, frame_count);
 }
 
+static std::mutex g_frame_mutex;
+static KPDolphinFrameFn g_frame_fn = nullptr;
+static void* g_frame_ctx = nullptr;
+
+void kp_dolphin_set_frame_callback(KPDolphinFrameFn fn, void* context)
+{
+  std::lock_guard<std::mutex> lock(g_frame_mutex);
+  g_frame_fn = fn;
+  g_frame_ctx = context;
+}
+
+void kp_dolphin_frame_tick(void)
+{
+  KPDolphinFrameFn fn = nullptr;
+  void* ctx = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_frame_mutex);
+    fn = g_frame_fn;
+    ctx = g_frame_ctx;
+  }
+  if (fn)
+    fn(ctx);
+}
+
 }  // extern "C"

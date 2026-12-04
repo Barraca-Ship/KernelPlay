@@ -173,7 +173,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/Cores/iphoneos/KernelCoreDolphin.framework
-          key: ios-arm64-v1-KernelCoreDolphin-7cac54161659-${{ hashFiles('scripts/build_dolphin_ios.sh', 'Modules/Cores/KernelCoreDolphin/**', 'Modules/CloudStreamVFS/include/cloud_stream_vfs.h', 'Modules/CoreAdapters/include/kernel_core_abi.h', 'Modules/CoreAdapters/Cpp/CloudStreamReader.hpp') }}
+          key: ios-arm64-v1-KernelCoreDolphin-7cac54161659-${{ hashFiles('scripts/build_dolphin_ios.sh', 'Modules/Cores/KernelCoreDolphin/**', 'Modules/CloudStreamVFS/include/cloud_stream_vfs.h', 'Modules/CoreAdapters/include/kernel_core_abi.h', 'Modules/CoreAdapters/include/kernel_core_achievements.h', 'Modules/CoreAdapters/Cpp/CloudStreamReader.hpp') }}
 
       - name: Build & Verify KernelCoreDolphin (OatmealDome/dolphin-ios, CloudBlobReader + Vulkan)
         run: bash scripts/build_dolphin_ios.sh build/Cores/iphoneos build/CoreSources

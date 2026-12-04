@@ -29,6 +29,12 @@ void kp_dolphin_set_audio_push(KPDolphinAudioPushFn fn, void* context);
 bool kp_dolphin_audio_is_registered(void);
 size_t kp_dolphin_audio_push(const int16_t* stereo_frames, size_t frame_count);
 
+/// Per-field hook for RetroAchievements: `Callback_NewField` (CPU thread) calls
+/// `kp_dolphin_frame_tick`, which forwards to the callback registered by the app (or nothing).
+typedef void (*KPDolphinFrameFn)(void* context);
+void kp_dolphin_set_frame_callback(KPDolphinFrameFn fn, void* context);
+void kp_dolphin_frame_tick(void);
+
 #ifdef __cplusplus
 }
 #endif

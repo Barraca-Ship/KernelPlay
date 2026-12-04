@@ -86,6 +86,8 @@ cp "$ROOT_DIR/Modules/Cores/KernelCoreDolphin/src/KernelDolphinHooks.cpp" "$SRC/
 cp "$ROOT_DIR/Modules/Cores/KernelCoreDolphin/src/KernelCloudBlobReader.hpp" "$SRC/Source/Core/DiscIO/KernelCloudBlobReader.hpp"
 cp "$ROOT_DIR/Modules/Cores/KernelCoreDolphin/src/KernelCloudBlobReader.cpp" "$SRC/Source/Core/DiscIO/KernelCloudBlobReader.cpp"
 cp "$ROOT_DIR/Modules/CoreAdapters/include/kernel_core_abi.h" "$SRC/Source/iOS/Library/kernel_core_abi.h"
+cp "$ROOT_DIR/Modules/CoreAdapters/include/kernel_core_achievements.h" "$SRC/Source/iOS/Library/kernel_core_achievements.h"
+cp "$ROOT_DIR/Modules/Cores/KernelCoreLibretro/include/libretro.h" "$SRC/Source/iOS/Library/libretro.h"
 cp "$ROOT_DIR/Modules/Cores/KernelCoreDolphin/src/KernelDolphinAdapter.mm" "$SRC/Source/iOS/Library/KernelDolphinAdapter.mm"
 
 echo "=== Applying KernelPlay CloudBlobReader & Audio patches ==="
@@ -252,7 +254,19 @@ patch(
     "void InitSoundStream(Core::System& system)\n{\n  std::string backend = Config::Get(Config::MAIN_AUDIO_BACKEND);\n  std::unique_ptr<SoundStream> sound_stream;\n  if (kp_dolphin_audio_is_registered())\n    sound_stream = std::make_unique<KernelBridgeSoundStream>();\n  else\n    sound_stream = CreateSoundStreamForBackend(backend);",
 )
 
-# 9. Source/iOS/Library/CMakeLists.txt: include KernelDolphinAdapter.mm and export kp_create_emulator_core.
+# 9. Core.cpp: per-field RetroAchievements tick on the CPU thread (KernelPlay rc_client).
+patch(
+    "Source/Core/Core/Core.cpp",
+    "#include \"Core/AchievementManager.h\"\n",
+    "#include \"Core/AchievementManager.h\"\n#include \"Common/KernelDolphinHooks.h\"\n",
+)
+patch(
+    "Source/Core/Core/Core.cpp",
+    "  AchievementManager::GetInstance().DoFrame();\n}",
+    "  AchievementManager::GetInstance().DoFrame();\n  kp_dolphin_frame_tick();\n}",
+)
+
+# 10. Source/iOS/Library/CMakeLists.txt: include KernelDolphinAdapter.mm and export kp_create_emulator_core.
 patch(
     "Source/iOS/Library/CMakeLists.txt",
     "add_library(dolphin SHARED\n  Host.mm\n  HostQueue.h\n  HostQueue.mm\n)",
@@ -296,6 +310,10 @@ echo "Built: $DYLIB"
 
 if ! nm -gU "$DYLIB" | grep " _kp_create_emulator_core\$" >/dev/null; then
     echo "ERROR: _kp_create_emulator_core not exported in $DYLIB" >&2
+    exit 1
+fi
+if ! nm -gU "$DYLIB" | grep " _kp_core_achievement_hooks\$" >/dev/null; then
+    echo "ERROR: _kp_core_achievement_hooks not exported in $DYLIB" >&2
     exit 1
 fi
 

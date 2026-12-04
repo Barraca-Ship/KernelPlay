@@ -103,7 +103,16 @@ public final class RetroAchievementsRuntime {
             return
         }
 
-        let attached = core.attachRetroAchievements(consoleID: raConsole)
+        // Some cores (Dolphin) boot asynchronously: RAM is only mapped once the emulated system is
+        // running, so `-2` (no readable memory yet) is retried for a while before giving up.
+        var attached = core.attachRetroAchievements(consoleID: raConsole)
+        var attempts = 0
+        while attached == -2, attempts < 20 {
+            attempts += 1
+            try? await Task.sleep(for: .seconds(1))
+            guard session == sessionID else { return }
+            attached = core.attachRetroAchievements(consoleID: raConsole)
+        }
         guard attached == 0 else {
             kp_ra_destroy()
             phase = .unavailable("El juego no expone memoria para logros")
