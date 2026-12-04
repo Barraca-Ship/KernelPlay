@@ -758,6 +758,7 @@ final class CloudStreamVFSTests: XCTestCase {
         XCTAssertEqual(manager.readInputState(port: 0, device: classicDevice, index: 0, id: 8), 1)
     }
 
+    @MainActor
     func testTelegramDirectURLRoutingMultipartMappingAndConsoleDetection() {
         let fakeChannelID: Int64 = -1001234567890
 
