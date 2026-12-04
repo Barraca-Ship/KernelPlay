@@ -92,10 +92,19 @@ public final class CoreLifecycleManager {
                         achievementHooks = hooks
                     }
                 }
+                var coreExtras: KPCoreExtras?
+                if let extrasSym = dlsym(handle, "kp_core_extras") {
+                    let getExtras = unsafeBitCast(extrasSym, to: KPGetCoreExtrasFn.self)
+                    var extras = KPCoreExtras()
+                    if getExtras(&extras) == 0 {
+                        coreExtras = extras
+                    }
+                }
                 adapter = LibretroCoreAdapter(
                     spec: spec,
                     entryPoint: entryFn,
                     achievementHooks: achievementHooks,
+                    coreExtras: coreExtras,
                     initialNearestFilter: AppSettingsStore.shared.videoFilterNearest
                 )
             }

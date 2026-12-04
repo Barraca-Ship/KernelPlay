@@ -217,7 +217,15 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         var scale: SIMD2<Float>
     }
 
+    /// Matches `KPFilterUniforms` in MetalShaders.metal.
+    private struct FilterUniforms {
+        var mode: UInt32
+        var sourceSize: SIMD2<Float>
+        var outputSize: SIMD2<Float>
+    }
+
     private let lock = NSLock()
+    private var screenFilterMode: UInt32 = 0
     private let device: MTLDevice?
     private let commandQueue: MTLCommandQueue?
     private let pipelineState: MTLRenderPipelineState?
@@ -342,6 +350,53 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         useNearestFilter = enabled
         lock.unlock()
         redrawLastFrameIfPaused()
+    }
+
+    /// Screen filter drawn by the fragment shader (see `ScreenFilter`).
+    public func setScreenFilter(_ filter: ScreenFilter) {
+        lock.lock()
+        screenFilterMode = filter.shaderMode
+        lock.unlock()
+        redrawLastFrameIfPaused()
+    }
+
+    /// Last emulated frame as an image (screenshots and save-state thumbnails).
+    public func captureCurrentFrame() -> UIImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let texture, textureWidth > 0, textureHeight > 0 else { return nil }
+        let width = textureWidth
+        let height = textureHeight
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+        pixels.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            texture.getBytes(base, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        }
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let cgImage = CGImage(
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: bytesPerRow,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGBitmapInfo(rawValue: info),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: false,
+                  intent: .defaultIntent
+              ) else { return nil }
+        // Stretch to the core's display aspect ratio (e.g. 4:3 for 256x224 SNES output).
+        let targetWidth = max(CGFloat(height) * CGFloat(max(aspectRatio, 0.1)), 1)
+        let size = CGSize(width: targetWidth.rounded(), height: CGFloat(height))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            ctx.cgContext.interpolationQuality = .none
+            UIImage(cgImage: cgImage).draw(in: CGRect(origin: .zero, size: size))
+        }
     }
 
     public func setPaused(_ paused: Bool) {
@@ -529,6 +584,12 @@ public final class MetalVideoRenderer: @unchecked Sendable {
 
             encoder.setRenderPipelineState(pipelineState)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<QuadUniforms>.stride, index: 0)
+            var filter = FilterUniforms(
+                mode: screenFilterMode,
+                sourceSize: SIMD2<Float>(Float(texture.width), Float(texture.height)),
+                outputSize: SIMD2<Float>(dw * scaleX, dh * scaleY)
+            )
+            encoder.setFragmentBytes(&filter, length: MemoryLayout<FilterUniforms>.stride, index: 0)
             encoder.setFragmentTexture(texture, index: 0)
             encoder.setFragmentSamplerState(useNearestFilter ? nearestSampler : linearSampler, index: 0)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)

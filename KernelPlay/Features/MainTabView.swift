@@ -15,6 +15,18 @@ public struct MainTabView: View {
     @Environment(CatalogService.self) private var catalogService
     @Environment(PlayHistoryStore.self) private var history
     @Environment(MilestoneEngine.self) private var milestones
+    @State private var quickLaunch = QuickLaunchCenter.shared
+    @State private var quickLaunchGame: Game?
+
+    private func resolveQuickLaunch() {
+        guard quickLaunch.pending != nil else { return }
+        var games = catalogService.games
+        if games.isEmpty { games = LocalLibrary.shared.games }
+        if let game = quickLaunch.resolve(in: games, history: history) {
+            quickLaunchGame = nil
+            DispatchQueue.main.async { quickLaunchGame = game }
+        }
+    }
 
     public init() {
         let appearance = UITabBarAppearance()
@@ -81,6 +93,19 @@ public struct MainTabView: View {
         .task(id: catalogService.games.count) {
             history.noteCatalog(catalogService.games)
             milestones.evaluate(history: history)
+            quickLaunch.publish(games: catalogService.games, history: history)
+            resolveQuickLaunch()
+        }
+        // Siri/Shortcuts, Spotlight and Home Screen quick actions.
+        .onChange(of: quickLaunch.pending) { _, _ in resolveQuickLaunch() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            quickLaunch.updateQuickActions(games: catalogService.games, history: history)
+        }
+        .fullScreenCover(item: $quickLaunchGame) { game in
+            NavigationStack {
+                GameDetailView(game: game, backTitle: "Inicio", autoStart: true)
+                    .kernelBrowseDestinations(backTitle: game.title)
+            }
         }
         .tint(.white)
         .preferredColorScheme(.dark)

@@ -240,7 +240,7 @@ public enum CloudDriveKind: String, Codable, CaseIterable, Identifiable, Sendabl
             return OAuthConfig(
                 authorizeURL: URL(string: "https://accounts.google.com/o/oauth2/v2/auth")!,
                 tokenURL: URL(string: "https://oauth2.googleapis.com/token")!,
-                scope: "https://www.googleapis.com/auth/drive.readonly",
+                scope: "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file",
                 redirectURI: "\(scheme):/oauth2redirect",
                 callbackScheme: scheme,
                 extraAuthorizeParameters: [:]
@@ -259,7 +259,7 @@ public enum CloudDriveKind: String, Codable, CaseIterable, Identifiable, Sendabl
             return OAuthConfig(
                 authorizeURL: URL(string: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize")!,
                 tokenURL: URL(string: "https://login.microsoftonline.com/common/oauth2/v2.0/token")!,
-                scope: "Files.Read offline_access",
+                scope: "Files.ReadWrite offline_access",
                 redirectURI: "msauth.\(bundleID)://auth",
                 callbackScheme: "msauth.\(bundleID)",
                 extraAuthorizeParameters: [:]

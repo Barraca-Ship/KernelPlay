@@ -2,6 +2,7 @@
 #include "LibretroVulkanFrontend.hpp"
 #include "kernel_core_abi.h"
 #include "kernel_core_achievements.h"
+#include "kernel_core_extras.h"
 #include "libretro.h"
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <condition_variable>
 #include <cctype>
 #include <cstdarg>
+#include <deque>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -54,6 +56,8 @@ using fn_retro_serialize_t = bool (RETRO_CALLCONV *)(void*, size_t);
 using fn_retro_unserialize_t = bool (RETRO_CALLCONV *)(const void*, size_t);
 using fn_retro_get_memory_data_t = void* (RETRO_CALLCONV *)(unsigned);
 using fn_retro_get_memory_size_t = size_t (RETRO_CALLCONV *)(unsigned);
+using fn_retro_cheat_reset_t = void (RETRO_CALLCONV *)(void);
+using fn_retro_cheat_set_t = void (RETRO_CALLCONV *)(unsigned, bool, const char*);
 
 struct LibretroSymbols {
     fn_retro_api_version_t api_version = nullptr;
@@ -76,6 +80,8 @@ struct LibretroSymbols {
     fn_retro_unserialize_t unserialize = nullptr;
     fn_retro_get_memory_data_t get_memory_data = nullptr;
     fn_retro_get_memory_size_t get_memory_size = nullptr;
+    fn_retro_cheat_reset_t cheat_reset = nullptr;
+    fn_retro_cheat_set_t cheat_set = nullptr;
 
     template <typename T>
     bool resolve(void* handle, const char* name, T& out_fn, bool required = true) {
@@ -103,7 +109,9 @@ struct LibretroSymbols {
             && resolve(handle, "retro_serialize", serialize)
             && resolve(handle, "retro_unserialize", unserialize)
             && resolve(handle, "retro_get_memory_data", get_memory_data)
-            && resolve(handle, "retro_get_memory_size", get_memory_size);
+            && resolve(handle, "retro_get_memory_size", get_memory_size)
+            && resolve(handle, "retro_cheat_reset", cheat_reset, false)
+            && resolve(handle, "retro_cheat_set", cheat_set, false);
     }
 };
 
@@ -164,6 +172,29 @@ struct LibretroHostInstance {
     std::mutex frame_cb_mutex;
     void (*frame_cb)(void*) = nullptr;
     void* frame_cb_context = nullptr;
+
+    // Extras (kernel_core_extras.h): speed, rewind, run-ahead, rumble, pre-frame hook.
+    std::atomic<double> speed{1.0};
+    std::atomic<bool> rewind_enabled{false};
+    std::atomic<bool> rewinding{false};
+    std::atomic<uint32_t> run_ahead_frames{0};
+    size_t rewind_capacity_bytes = 0;            // core_mutex
+    size_t rewind_used_bytes = 0;                // core_mutex
+    uint32_t rewind_interval = 2;                // core_mutex
+    uint32_t rewind_frame_counter = 0;           // core_mutex
+    std::vector<uint8_t> rewind_current;         // core_mutex: newest captured state
+    std::vector<uint8_t> rewind_scratch;         // core_mutex
+    std::deque<std::vector<uint8_t>> rewind_deltas; // core_mutex: XOR deltas, oldest first
+    std::vector<uint8_t> run_ahead_state;        // core_mutex
+    bool run_ahead_broken = false;               // core_mutex
+    std::atomic<bool> video_enabled{true};
+    std::atomic<bool> audio_enabled{true};
+    uint64_t frame_index = 0;                    // emulation thread
+    std::mutex extras_cb_mutex;
+    void (*rumble_cb)(void*, uint32_t, uint32_t, uint16_t) = nullptr;
+    void* rumble_cb_context = nullptr;
+    void (*pre_frame_cb)(void*) = nullptr;
+    void* pre_frame_cb_context = nullptr;
 };
 
 std::mutex g_active_host_mutex;
@@ -405,6 +436,21 @@ void emit_av_info(LibretroHostInstance* host) {
     );
 }
 
+bool RETRO_CALLCONV host_set_rumble_state(unsigned port, enum retro_rumble_effect effect, uint16_t strength) {
+    LibretroHostInstance* host = g_active_host;
+    if (!host) return false;
+    void (*cb)(void*, uint32_t, uint32_t, uint16_t) = nullptr;
+    void* ctx = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(host->extras_cb_mutex);
+        cb = host->rumble_cb;
+        ctx = host->rumble_cb_context;
+    }
+    if (!cb) return false;
+    cb(ctx, port, static_cast<uint32_t>(effect), strength);
+    return true;
+}
+
 bool RETRO_CALLCONV host_environment_callback(unsigned cmd, void* data) {
     LibretroHostInstance* host = g_active_host;
     if (!host) return false;
@@ -501,7 +547,9 @@ bool RETRO_CALLCONV host_environment_callback(unsigned cmd, void* data) {
             return true;
 
         case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE:
-            return false;
+            if (!data) return false;
+            static_cast<struct retro_rumble_interface*>(data)->set_rumble_state = &host_set_rumble_state;
+            return true;
 
         case RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES:
             if (data) {
@@ -567,7 +615,11 @@ bool RETRO_CALLCONV host_environment_callback(unsigned cmd, void* data) {
             return kp_vfs_bridge_handle_get_interface(static_cast<struct retro_vfs_interface_info*>(data));
 
         case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
-            if (data) *static_cast<int*>(data) = 3; // Video (1) + Audio (2)
+            // Video (1) + Audio (2). Run-ahead and fast-forward turn them off for hidden frames.
+            if (data) {
+                *static_cast<int*>(data) =
+                    (host->video_enabled.load() ? 1 : 0) | (host->audio_enabled.load() ? 2 : 0);
+            }
             return true;
 
         case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
@@ -694,7 +746,7 @@ bool RETRO_CALLCONV host_environment_callback(unsigned cmd, void* data) {
         }
 
         case RETRO_ENVIRONMENT_GET_FASTFORWARDING:
-            if (data) *static_cast<bool*>(data) = false;
+            if (data) *static_cast<bool*>(data) = host->speed.load() > 1.01;
             return true;
 
         default:
@@ -712,6 +764,9 @@ void RETRO_CALLCONV host_video_refresh(
     LibretroHostInstance* host = g_active_host;
     if (!host || !data || width == 0 || height == 0) {
         return; // Null data means duplicate frame; Metal layer keeps prior texture.
+    }
+    if (!host->video_enabled.load()) {
+        return; // Hidden run-ahead / skipped fast-forward frame.
     }
     uint32_t frame_format = host->pixel_format;
     if (data == RETRO_HW_FRAME_BUFFER_VALID) {
@@ -746,7 +801,7 @@ void RETRO_CALLCONV host_video_refresh(
 
 void RETRO_CALLCONV host_audio_sample(int16_t left, int16_t right) {
     LibretroHostInstance* host = g_active_host;
-    if (!host || !host->params.on_audio_samples) return;
+    if (!host || !host->params.on_audio_samples || !host->audio_enabled.load()) return;
     const int16_t stereo[2] = { left, right };
     host->params.on_audio_samples(host->params.callback_context, stereo, 1);
 }
@@ -754,7 +809,7 @@ void RETRO_CALLCONV host_audio_sample(int16_t left, int16_t right) {
 size_t RETRO_CALLCONV host_audio_sample_batch(const int16_t* data, size_t frames) {
     LibretroHostInstance* host = g_active_host;
     if (!host || !data || frames == 0) return frames;
-    if (host->params.on_audio_samples) {
+    if (host->params.on_audio_samples && host->audio_enabled.load()) {
         host->params.on_audio_samples(host->params.callback_context, data, frames);
     }
     return frames;
@@ -849,6 +904,179 @@ bool flush_sram_locked(LibretroHostInstance* host) {
     return true;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Rewind buffer: the newest state is kept whole; older ones are XOR deltas against the next one
+// (encoded as [u32 equal-bytes skip][u32 length][length XOR bytes] runs, so unchanged RAM is free).
+// ---------------------------------------------------------------------------------------------
+
+constexpr size_t kRewindDeltaOverhead = 64;
+
+void put_u32(std::vector<uint8_t>& out, uint32_t value) {
+    uint8_t bytes[4];
+    std::memcpy(bytes, &value, 4);
+    out.insert(out.end(), bytes, bytes + 4);
+}
+
+void xor_delta_encode(const std::vector<uint8_t>& older, const std::vector<uint8_t>& newer, std::vector<uint8_t>& out) {
+    out.clear();
+    const size_t n = std::min(older.size(), newer.size());
+    size_t i = 0;
+    while (i < n) {
+        const size_t run_start = i;
+        while (i < n && older[i] == newer[i]) ++i;
+        if (i >= n) break;
+        const size_t skip = i - run_start;
+        const size_t literal_start = i;
+        size_t equal_run = 0;
+        size_t j = i;
+        while (j < n) {
+            if (older[j] == newer[j]) {
+                if (++equal_run >= 16) {
+                    j -= 15; // literal stops at the first byte of the 16-byte equal run
+                    break;
+                }
+            } else {
+                equal_run = 0;
+            }
+            ++j;
+        }
+        const size_t length = j - literal_start;
+        put_u32(out, static_cast<uint32_t>(skip));
+        put_u32(out, static_cast<uint32_t>(length));
+        const size_t base = out.size();
+        out.resize(base + length);
+        for (size_t k = 0; k < length; ++k) {
+            out[base + k] = static_cast<uint8_t>(older[literal_start + k] ^ newer[literal_start + k]);
+        }
+        i = j;
+    }
+}
+
+void xor_delta_apply(const std::vector<uint8_t>& delta, std::vector<uint8_t>& state) {
+    size_t pos = 0;
+    size_t i = 0;
+    while (i + 8 <= delta.size()) {
+        uint32_t skip = 0;
+        uint32_t length = 0;
+        std::memcpy(&skip, &delta[i], 4);
+        std::memcpy(&length, &delta[i + 4], 4);
+        i += 8;
+        pos += skip;
+        if (pos + length > state.size() || i + length > delta.size()) return;
+        for (size_t k = 0; k < length; ++k) {
+            state[pos + k] ^= delta[i + k];
+        }
+        pos += length;
+        i += length;
+    }
+}
+
+void rewind_reset_locked(LibretroHostInstance* host) {
+    host->rewind_deltas.clear();
+    host->rewind_used_bytes = 0;
+    host->rewind_frame_counter = 0;
+    host->rewind_current.clear();
+    host->rewind_current.shrink_to_fit();
+    host->rewind_scratch.clear();
+    host->rewind_scratch.shrink_to_fit();
+}
+
+void rewind_capture_locked(LibretroHostInstance* host) {
+    if (++host->rewind_frame_counter < host->rewind_interval) return;
+    host->rewind_frame_counter = 0;
+
+    const size_t size = host->syms.serialize_size();
+    if (size == 0) return;
+    host->rewind_scratch.resize(size);
+    if (!host->syms.serialize(host->rewind_scratch.data(), size)) return;
+
+    if (host->rewind_current.size() != size) {
+        // First capture (or the state size changed): start a new chain.
+        host->rewind_deltas.clear();
+        host->rewind_used_bytes = size;
+        host->rewind_current.swap(host->rewind_scratch);
+        return;
+    }
+
+    std::vector<uint8_t> delta;
+    xor_delta_encode(host->rewind_current, host->rewind_scratch, delta);
+    host->rewind_used_bytes += delta.size() + kRewindDeltaOverhead;
+    host->rewind_deltas.push_back(std::move(delta));
+    host->rewind_current.swap(host->rewind_scratch);
+
+    while (host->rewind_used_bytes > host->rewind_capacity_bytes && !host->rewind_deltas.empty()) {
+        host->rewind_used_bytes -= host->rewind_deltas.front().size() + kRewindDeltaOverhead;
+        host->rewind_deltas.pop_front();
+    }
+}
+
+/// Moves one captured state back in time and loads it. False when there is nothing to load.
+bool rewind_step_locked(LibretroHostInstance* host) {
+    if (host->rewind_current.empty()) return false;
+    if (!host->rewind_deltas.empty()) {
+        auto& delta = host->rewind_deltas.back();
+        xor_delta_apply(delta, host->rewind_current);
+        host->rewind_used_bytes -= delta.size() + kRewindDeltaOverhead;
+        host->rewind_deltas.pop_back();
+    }
+    host->rewind_frame_counter = 0;
+    return host->syms.unserialize(host->rewind_current.data(), host->rewind_current.size());
+}
+
+/// One emulated frame with speed, rewind and run-ahead applied. Core lock held.
+void run_frame_locked(LibretroHostInstance* host, double speed) {
+    const uint64_t index = host->frame_index++;
+    const bool fast = speed > 1.01;
+    const bool slow = speed < 0.99;
+    // Fast-forward shows one frame out of `skip` and stays silent; slow motion is silent too.
+    const uint32_t skip = fast ? static_cast<uint32_t>(std::ceil(speed - 0.01)) : 1u;
+    const bool show_video = (index % std::max<uint32_t>(1u, skip)) == 0;
+    const bool play_audio = !fast && !slow;
+
+    if (host->rewinding.load() && host->rewind_enabled.load()) {
+        host->video_enabled.store(true);
+        host->audio_enabled.store(false);
+        if (rewind_step_locked(host)) {
+            host->syms.run();
+        }
+        host->audio_enabled.store(true);
+        return;
+    }
+
+    const uint32_t ahead = host->run_ahead_broken ? 0u : host->run_ahead_frames.load();
+    if (ahead == 0 || fast) {
+        host->video_enabled.store(show_video);
+        host->audio_enabled.store(play_audio);
+        host->syms.run();
+    } else {
+        // Run-ahead (single instance, like RetroArch): run the real frame hidden, save it, run
+        // `ahead` frames with the same input showing only the last one, then go back.
+        host->video_enabled.store(false);
+        host->audio_enabled.store(play_audio);
+        host->syms.run();
+        const size_t size = host->syms.serialize_size();
+        host->run_ahead_state.resize(size);
+        if (size == 0 || !host->syms.serialize(host->run_ahead_state.data(), size)) {
+            host->run_ahead_broken = true;
+        } else {
+            host->audio_enabled.store(false);
+            for (uint32_t i = 1; i <= ahead; ++i) {
+                host->video_enabled.store(i == ahead);
+                host->syms.run();
+            }
+            if (!host->syms.unserialize(host->run_ahead_state.data(), size)) {
+                host->run_ahead_broken = true;
+            }
+        }
+    }
+    host->video_enabled.store(true);
+    host->audio_enabled.store(true);
+
+    if (host->rewind_enabled.load()) {
+        rewind_capture_locked(host);
+    }
+}
+
 void emulation_thread_main(LibretroHostInstance* host) {
 #if defined(__APPLE__)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
@@ -871,15 +1099,31 @@ void emulation_thread_main(LibretroHostInstance* host) {
             continue;
         }
 
+        // Pre-frame hook (netplay input exchange). No core lock: it may wait for the network.
+        {
+            void (*pre_frame_cb)(void*) = nullptr;
+            void* pre_frame_ctx = nullptr;
+            {
+                std::lock_guard<std::mutex> cb_lock(host->extras_cb_mutex);
+                pre_frame_cb = host->pre_frame_cb;
+                pre_frame_ctx = host->pre_frame_cb_context;
+            }
+            if (pre_frame_cb) {
+                pre_frame_cb(pre_frame_ctx);
+                if (host->stop_requested.load()) break;
+            }
+        }
+
         const double target_fps = host->av_info.timing.fps > 1.0 ? host->av_info.timing.fps : 60.0;
+        const double speed = std::clamp(host->speed.load(), 0.25, 16.0);
         const auto frame_duration = std::chrono::duration_cast<clock::duration>(
-            std::chrono::duration<double>(1.0 / target_fps)
+            std::chrono::duration<double>(1.0 / (target_fps * speed))
         );
 
         {
             std::lock_guard<std::mutex> core_lock(host->core_mutex);
             if (!host->stop_requested.load() && host->game_loaded) {
-                host->syms.run();
+                run_frame_locked(host, speed);
 
                 void (*frame_cb)(void*) = nullptr;
                 void* frame_cb_context = nullptr;
@@ -952,6 +1196,10 @@ std::string create_stream_alias(const LibretroHostInstance* host, const std::str
 }
 
 void cleanup_loaded_core_locked(LibretroHostInstance* host) {
+    rewind_reset_locked(host);
+    host->run_ahead_state.clear();
+    host->run_ahead_state.shrink_to_fit();
+    host->run_ahead_broken = false;
     if (host->game_loaded) {
         flush_sram_locked(host);
         // Same order as RetroArch's core_unload_game: HW context goes first, then the game.
@@ -1351,7 +1599,132 @@ void core_set_frame_callback(KPEmulatorCoreHandle instance, void (*on_frame)(voi
     host->frame_cb_context = on_frame ? context : nullptr;
 }
 
+// --- kernel_core_extras.h --------------------------------------------------------------------
+
+void extras_set_speed(KPEmulatorCoreHandle instance, double multiplier) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host) return;
+    host->speed.store(std::isfinite(multiplier) && multiplier > 0.0 ? multiplier : 1.0);
+}
+
+int32_t extras_set_rewind_enabled(KPEmulatorCoreHandle instance, int32_t enabled, uint32_t buffer_mb) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host) return -1;
+    std::lock_guard<std::mutex> core_lock(host->core_mutex);
+    if (!enabled) {
+        host->rewind_enabled.store(false);
+        host->rewinding.store(false);
+        rewind_reset_locked(host);
+        return 0;
+    }
+    if (!host->game_loaded) return -1;
+    const size_t size = host->syms.serialize_size();
+    // Bigger states (PSP, 3DS...) would cost too much RAM and time per capture.
+    if (size == 0 || size > 24u * 1024u * 1024u) return -1;
+    host->rewind_capacity_bytes = static_cast<size_t>(std::max<uint32_t>(buffer_mb, 16u)) * 1024u * 1024u;
+    // Capture often for small states, less often for big ones.
+    host->rewind_interval = size <= 1024u * 1024u ? 2u : (size <= 4u * 1024u * 1024u ? 4u : 10u);
+    rewind_reset_locked(host);
+    host->rewind_enabled.store(true);
+    return 0;
+}
+
+void extras_set_rewinding(KPEmulatorCoreHandle instance, int32_t active) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host) return;
+    host->rewinding.store(active != 0);
+}
+
+int32_t extras_set_run_ahead(KPEmulatorCoreHandle instance, uint32_t frames) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host) return -1;
+    std::lock_guard<std::mutex> core_lock(host->core_mutex);
+    if (frames == 0) {
+        host->run_ahead_frames.store(0);
+        return 0;
+    }
+    if (!host->game_loaded || host->hw_render_requested) return -1;
+    const size_t size = host->syms.serialize_size();
+    if (size == 0 || size > 8u * 1024u * 1024u) return -1;
+    host->run_ahead_broken = false;
+    host->run_ahead_frames.store(std::min<uint32_t>(frames, 4u));
+    return 0;
+}
+
+int32_t extras_cheat_reset(KPEmulatorCoreHandle instance) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host) return -1;
+    std::lock_guard<std::mutex> core_lock(host->core_mutex);
+    if (!host->game_loaded || !host->syms.cheat_reset) return -1;
+    host->syms.cheat_reset();
+    return 0;
+}
+
+int32_t extras_cheat_set(KPEmulatorCoreHandle instance, uint32_t index, int32_t enabled, const char* code) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host || !code) return -1;
+    std::lock_guard<std::mutex> core_lock(host->core_mutex);
+    if (!host->game_loaded || !host->syms.cheat_set) return -1;
+    host->syms.cheat_set(index, enabled != 0, code);
+    return 0;
+}
+
+void extras_set_rumble_callback(
+    KPEmulatorCoreHandle instance,
+    void (*on_rumble)(void*, uint32_t, uint32_t, uint16_t),
+    void* context
+) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host) return;
+    std::lock_guard<std::mutex> lock(host->extras_cb_mutex);
+    host->rumble_cb = on_rumble;
+    host->rumble_cb_context = on_rumble ? context : nullptr;
+}
+
+void extras_set_pre_frame_callback(KPEmulatorCoreHandle instance, void (*on_pre_frame)(void*), void* context) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host) return;
+    std::lock_guard<std::mutex> lock(host->extras_cb_mutex);
+    host->pre_frame_cb = on_pre_frame;
+    host->pre_frame_cb_context = on_pre_frame ? context : nullptr;
+}
+
+size_t extras_copy_state(KPEmulatorCoreHandle instance, uint8_t* out_buffer, size_t capacity) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host) return 0;
+    std::lock_guard<std::mutex> core_lock(host->core_mutex);
+    if (!host->game_loaded) return 0;
+    const size_t size = host->syms.serialize_size();
+    if (size == 0) return 0;
+    if (!out_buffer || capacity < size) return size;
+    return host->syms.serialize(out_buffer, size) ? size : 0;
+}
+
+int32_t extras_restore_state(KPEmulatorCoreHandle instance, const uint8_t* buffer, size_t size) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host || !buffer || size == 0) return -1;
+    std::lock_guard<std::mutex> core_lock(host->core_mutex);
+    if (!host->game_loaded) return -1;
+    return host->syms.unserialize(buffer, size) ? 0 : -2;
+}
+
 } // namespace
+
+extern "C" __attribute__((visibility("default")))
+int32_t kp_core_extras(KPCoreExtras* out_extras) {
+    if (!out_extras) return -1;
+    out_extras->set_speed = &extras_set_speed;
+    out_extras->set_rewind_enabled = &extras_set_rewind_enabled;
+    out_extras->set_rewinding = &extras_set_rewinding;
+    out_extras->set_run_ahead = &extras_set_run_ahead;
+    out_extras->cheat_reset = &extras_cheat_reset;
+    out_extras->cheat_set = &extras_cheat_set;
+    out_extras->set_rumble_callback = &extras_set_rumble_callback;
+    out_extras->set_pre_frame_callback = &extras_set_pre_frame_callback;
+    out_extras->copy_state = &extras_copy_state;
+    out_extras->restore_state = &extras_restore_state;
+    return 0;
+}
 
 extern "C" __attribute__((visibility("default")))
 int32_t kp_core_achievement_hooks(KPCoreAchievementHooks* out_hooks) {

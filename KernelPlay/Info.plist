@@ -66,7 +66,17 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>KernelPlay utiliza la red local para conectar con servidores WebDAV/NAS propios y activar JIT mediante StikDebug.</string>
+	<string>KernelPlay utiliza la red local para jugar en multijugador con otros iPhone de tu Wi-Fi, emitir a la TV, conectar con servidores WebDAV/NAS propios y activar JIT mediante StikDebug.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_kernelplay._tcp</string>
+	</array>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>KernelPlay guarda en Fotos las capturas y grabaciones de tus partidas.</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>com.kernelplay.play-game</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

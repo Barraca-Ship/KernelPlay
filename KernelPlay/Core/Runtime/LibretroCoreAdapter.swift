@@ -49,6 +49,8 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
     private var fallbackStreamBoxUnmanaged: Unmanaged<SwiftStreamFallbackBox>?
     /// `kp_core_achievement_hooks` from the core framework (nil when the core does not export it).
     private let achievementHooks: KPCoreAchievementHooks?
+    /// `kp_core_extras` (speed, rewind, run-ahead, cheats, rumble, in-memory states). nil when absent.
+    private let coreExtras: KPCoreExtras?
     /// ROM stream kept for the RetroAchievements hash while the core runs.
     private var achievementStreamVTable: CSStreamVTable?
 
@@ -60,11 +62,13 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         spec: ConsoleSpec,
         entryPoint: KPCreateEmulatorCoreFn,
         achievementHooks: KPCoreAchievementHooks? = nil,
+        coreExtras: KPCoreExtras? = nil,
         initialNearestFilter: Bool = true
     ) {
         self.capabilities = EmulatorCoreCapabilities(spec: spec)
         self.entryFnBox = SendableCorePointer(fn: entryPoint)
         self.achievementHooks = achievementHooks
+        self.coreExtras = coreExtras
         self.renderer = MetalVideoRenderer(useNearestFilter: initialNearestFilter)
         self.audioOutput = CoreAudioOutput(capacityFrames: 8192, initialSourceRate: 44_100.0)
         self.inputManager = ControllerInputManager()
@@ -332,6 +336,10 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
     public func stop() async {
         // rcheevos reads core memory every frame: unhook it before the core goes away.
         kp_ra_detach_core()
+        extrasHandlerLock.lock()
+        rumbleHandler = nil
+        preFrameHandler = nil
+        extrasHandlerLock.unlock()
         setState(.stopping)
         stopMaintenanceTasks()
 
@@ -445,6 +453,117 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             }
             return ok == 1 ? String(cString: hash) : nil
         }.value
+    }
+
+    // MARK: - Gameplay extras (kp_core_extras)
+
+    /// True when the core framework exports `kp_core_extras` (libretro host cores).
+    public var supportsExtras: Bool { coreExtras != nil }
+
+    private func extrasInstance() -> KPEmulatorCoreHandle? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return coreVTableBox?.vtable.instance
+    }
+
+    /// 1.0 normal, >1 fast-forward, <1 slow motion.
+    public func setSpeed(_ multiplier: Double) {
+        guard let fn = coreExtras?.set_speed, let instance = extrasInstance() else { return }
+        fn(instance, multiplier)
+    }
+
+    /// Returns false when the core cannot rewind (no serialization or states too large).
+    @discardableResult
+    public func setRewindEnabled(_ enabled: Bool, bufferMB: UInt32 = 64) -> Bool {
+        guard let fn = coreExtras?.set_rewind_enabled, let instance = extrasInstance() else { return false }
+        return fn(instance, enabled ? 1 : 0, bufferMB) == 0
+    }
+
+    public func setRewinding(_ active: Bool) {
+        guard let fn = coreExtras?.set_rewinding, let instance = extrasInstance() else { return }
+        fn(instance, active ? 1 : 0)
+    }
+
+    @discardableResult
+    public func setRunAhead(frames: UInt32) -> Bool {
+        guard let fn = coreExtras?.set_run_ahead, let instance = extrasInstance() else { return false }
+        return fn(instance, frames) == 0
+    }
+
+    /// Applies the enabled cheats (codes joined with "+"). Returns false when the core has no cheat support.
+    @discardableResult
+    public func applyCheats(_ codes: [String]) -> Bool {
+        guard let reset = coreExtras?.cheat_reset, let set = coreExtras?.cheat_set,
+              let instance = extrasInstance() else { return false }
+        guard reset(instance) == 0 else { return false }
+        for (index, code) in codes.enumerated() {
+            _ = code.withCString { set(instance, UInt32(index), 1, $0) }
+        }
+        return true
+    }
+
+    private let extrasHandlerLock = NSLock()
+    private var rumbleHandler: ((UInt32, UInt32, UInt16) -> Void)?
+    private var preFrameHandler: (() -> Void)?
+
+    /// `handler(port, effect, strength)`; effect 0 = strong motor, 1 = weak. Runs on the emulation thread.
+    public func setRumbleHandler(_ handler: ((UInt32, UInt32, UInt16) -> Void)?) {
+        extrasHandlerLock.lock()
+        rumbleHandler = handler
+        extrasHandlerLock.unlock()
+        guard let fn = coreExtras?.set_rumble_callback, let instance = extrasInstance() else { return }
+        if handler == nil {
+            fn(instance, nil, nil)
+            return
+        }
+        fn(instance, { ctx, port, effect, strength in
+            guard let ctx else { return }
+            let adapter = Unmanaged<LibretroCoreAdapter>.fromOpaque(ctx).takeUnretainedValue()
+            adapter.extrasHandlerLock.lock()
+            let handler = adapter.rumbleHandler
+            adapter.extrasHandlerLock.unlock()
+            handler?(port, effect, strength)
+        }, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    /// Runs on the emulation thread before every frame, without the core lock (it may block).
+    public func setPreFrameHandler(_ handler: (() -> Void)?) {
+        extrasHandlerLock.lock()
+        preFrameHandler = handler
+        extrasHandlerLock.unlock()
+        guard let fn = coreExtras?.set_pre_frame_callback, let instance = extrasInstance() else { return }
+        if handler == nil {
+            fn(instance, nil, nil)
+            return
+        }
+        fn(instance, { ctx in
+            guard let ctx else { return }
+            let adapter = Unmanaged<LibretroCoreAdapter>.fromOpaque(ctx).takeUnretainedValue()
+            adapter.extrasHandlerLock.lock()
+            let handler = adapter.preFrameHandler
+            adapter.extrasHandlerLock.unlock()
+            handler?()
+        }, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    /// Serialized state in memory (netplay sync), nil when unsupported.
+    public func copyState() -> Data? {
+        guard let fn = coreExtras?.copy_state, let instance = extrasInstance() else { return nil }
+        let size = fn(instance, nil, 0)
+        guard size > 0 else { return nil }
+        var data = Data(count: size)
+        let written = data.withUnsafeMutableBytes { raw in
+            fn(instance, raw.bindMemory(to: UInt8.self).baseAddress, size)
+        }
+        return written == size ? data : nil
+    }
+
+    @discardableResult
+    public func restoreState(_ data: Data) -> Bool {
+        guard let fn = coreExtras?.restore_state, let instance = extrasInstance(), !data.isEmpty else { return false }
+        return data.withUnsafeBytes { raw in
+            fn(instance, raw.bindMemory(to: UInt8.self).baseAddress, data.count) == 0
+        }
     }
 
     public func setVideoFilterNearest(_ nearest: Bool) {

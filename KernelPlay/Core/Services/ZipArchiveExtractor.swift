@@ -34,10 +34,14 @@ enum ZipArchiveExtractor {
     private static let chunkSize = 1 << 20
 
     static func extract(_ archive: URL, into directory: URL) throws -> [URL] {
+        try extract(archive, into: directory, extensions: Set(ConsoleSpec.ordered.flatMap(\.supportedFormats)))
+    }
+
+    /// Extracts every entry whose extension is in `extensions` (lowercased), flattened into `directory`.
+    static func extract(_ archive: URL, into directory: URL, extensions supported: Set<String>) throws -> [URL] {
         let handle = try FileHandle(forReadingFrom: archive)
         defer { try? handle.close() }
 
-        let supported = Set(ConsoleSpec.ordered.flatMap(\.supportedFormats))
         let entries = try readCentralDirectory(handle).filter { entry in
             let leaf = (entry.name as NSString).lastPathComponent
             return !entry.name.hasSuffix("/")
@@ -59,6 +63,31 @@ enum ZipArchiveExtractor {
                 for url in extracted { try? FileManager.default.removeItem(at: url) }
                 throw error
             }
+        }
+        return extracted
+    }
+
+    /// Extracts every file keeping its folders (used for KernelPlay backups).
+    /// Entries with absolute paths or `..` components are skipped.
+    static func extractPreservingPaths(_ archive: URL, into directory: URL) throws -> [URL] {
+        let handle = try FileHandle(forReadingFrom: archive)
+        defer { try? handle.close() }
+
+        var extracted: [URL] = []
+        for entry in try readCentralDirectory(handle) where !entry.name.hasSuffix("/") {
+            let parts = entry.name.split(separator: "/").map(String.init)
+            guard !parts.isEmpty,
+                  !entry.name.hasPrefix("/"),
+                  !entry.name.hasPrefix("__MACOSX/"),
+                  !parts.contains(".."),
+                  !parts.contains(".") else { continue }
+            let destination = parts.reduce(directory) { $0.appendingPathComponent($1) }
+            try FileManager.default.createDirectory(
+                at: destination.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try extract(entry, from: handle, to: destination)
+            extracted.append(destination)
         }
         return extracted
     }

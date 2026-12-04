@@ -561,7 +561,7 @@ public final class MultiTouchGamepadView: UIView {
         let newlyPressed = nextPressed.subtracting(currentlyPressed)
         let newlyReleased = currentlyPressed.subtracting(nextPressed)
 
-        if !newlyPressed.isEmpty {
+        if !newlyPressed.isEmpty && RumbleService.touchHapticsEnabled {
             haptics.impactOccurred(intensity: 0.45)
         }
 

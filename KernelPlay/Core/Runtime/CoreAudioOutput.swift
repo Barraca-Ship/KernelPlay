@@ -156,9 +156,13 @@ public final class CoreAudioOutput: @unchecked Sendable {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    /// Plays over other apps' audio (Spotify, podcasts…) instead of stopping them.
+    /// Set from `GameplayPrefs.mixAudioWithOthers` before a game starts.
+    nonisolated(unsafe) public static var mixWithOthers = false
+
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setCategory(.playback, mode: .default, options: Self.mixWithOthers ? [.mixWithOthers] : [])
         try? session.setPreferredIOBufferDuration(0.01)
         try? session.setActive(true)
     }

@@ -49,6 +49,23 @@ public final class ControllerConnectionMonitor {
     }
 }
 
+/// One player's input for one frame (lockstep netplay wire format).
+public struct NetplayPad: Equatable, Sendable {
+    public var mask: UInt32 = 0
+    public var leftX: Int16 = 0
+    public var leftY: Int16 = 0
+    public var rightX: Int16 = 0
+    public var rightY: Int16 = 0
+
+    public init(mask: UInt32 = 0, leftX: Int16 = 0, leftY: Int16 = 0, rightX: Int16 = 0, rightY: Int16 = 0) {
+        self.mask = mask
+        self.leftX = leftX
+        self.leftY = leftY
+        self.rightX = rightX
+        self.rightY = rightY
+    }
+}
+
 public final class ControllerInputManager: @unchecked Sendable {
     /// Local multiplayer: one physical controller per player port (1-4). The on-screen
     /// touch controls always drive player 1.
@@ -66,6 +83,10 @@ public final class ControllerInputManager: @unchecked Sendable {
     private var virtualPressedMask: UInt32 = 0
     private var virtualLeftX: Int16 = 0
     private var virtualLeftY: Int16 = 0
+    private var virtualRightX: Int16 = 0
+    private var virtualRightY: Int16 = 0
+    /// LAN netplay: when set, the core reads these per-port pads instead of local input.
+    private var netplayPads: [NetplayPad]?
     private var physicalPads = [PadState](repeating: PadState(), count: ControllerInputManager.maxPlayers)
     private var pointerPressed: Bool = false
     private var pointerX: Int16 = 0
@@ -108,8 +129,9 @@ public final class ControllerInputManager: @unchecked Sendable {
             virtualLeftX = Self.clampAnalog(x)
             virtualLeftY = Self.clampAnalog(y)
 
-        case .rightStickChanged:
-            break
+        case .rightStickChanged(let x, let y):
+            virtualRightX = Self.clampAnalog(x)
+            virtualRightY = Self.clampAnalog(y)
 
         case .pointerChanged(let pressed, let x, let y):
             pointerPressed = pressed
@@ -138,37 +160,96 @@ public final class ControllerInputManager: @unchecked Sendable {
         return slots
     }
 
-    public func pollPhysicalControllers() {
-        let slots = Self.playerSlots(GCController.controllers())
-        var pads = [PadState](repeating: PadState(), count: Self.maxPlayers)
-        for (port, controller) in slots.enumerated() {
-            guard let controller else { continue }
-            pads[port] = Self.readPad(controller)
-        }
+    // MARK: - Remapping & hotkeys
+
+    private var buttonMap: [PhysicalButton: RetroButton] = PhysicalButton.defaultMap
+    private var hotkeysEnabled = true
+    private var activeHotkeys: Set<ControllerHotkey> = []
+    private var hotkeyHandler: ((ControllerHotkey, Bool) -> Void)?
+
+    /// Physical button -> game button for every controller (per console, from `ControllerMappingStore`).
+    public func setButtonMap(_ map: [PhysicalButton: RetroButton]) {
         lock.lock()
-        physicalPads = pads
+        buttonMap = PhysicalButton.defaultMap.merging(map) { _, custom in custom }
         lock.unlock()
     }
 
-    private static func readPad(_ controller: GCController) -> PadState {
+    /// Hold Select/Options (or the View button) + another button to trigger `handler(hotkey, isPressed)`.
+    /// The handler runs on the main queue.
+    public func setHotkeys(enabled: Bool, handler: ((ControllerHotkey, Bool) -> Void)?) {
+        lock.lock()
+        hotkeysEnabled = enabled
+        hotkeyHandler = handler
+        activeHotkeys = []
+        lock.unlock()
+    }
+
+    public func pollPhysicalControllers() {
+        let slots = Self.playerSlots(GCController.controllers())
+        lock.lock()
+        let map = buttonMap
+        let hotkeysOn = hotkeysEnabled && hotkeyHandler != nil
+        lock.unlock()
+
+        var pads = [PadState](repeating: PadState(), count: Self.maxPlayers)
+        var hotkeys: Set<ControllerHotkey> = []
+        for (port, controller) in slots.enumerated() {
+            guard let controller else { continue }
+            var pressed = Self.physicalButtons(controller)
+            if hotkeysOn, pressed.contains(.options) {
+                let combos = pressed.compactMap { ControllerHotkey.combo[$0] }
+                if !combos.isEmpty {
+                    hotkeys.formUnion(combos)
+                    // The combo is a command, not game input.
+                    pressed.remove(.options)
+                    for (button, _) in ControllerHotkey.combo { pressed.remove(button) }
+                }
+            }
+            pads[port] = Self.readPad(controller, pressed: pressed, map: map)
+        }
+
+        lock.lock()
+        physicalPads = pads
+        let previous = activeHotkeys
+        activeHotkeys = hotkeys
+        let handler = hotkeyHandler
+        lock.unlock()
+
+        guard let handler, hotkeys != previous else { return }
+        let started = hotkeys.subtracting(previous)
+        let ended = previous.subtracting(hotkeys)
+        DispatchQueue.main.async {
+            for hotkey in started { handler(hotkey, true) }
+            for hotkey in ended { handler(hotkey, false) }
+        }
+    }
+
+    private static func physicalButtons(_ controller: GCController) -> Set<PhysicalButton> {
+        var set: Set<PhysicalButton> = []
+        guard let pad = controller.extendedGamepad else { return set }
+        if pad.buttonA.isPressed { set.insert(.south) }
+        if pad.buttonB.isPressed { set.insert(.east) }
+        if pad.buttonX.isPressed { set.insert(.west) }
+        if pad.buttonY.isPressed { set.insert(.north) }
+        if pad.leftShoulder.isPressed { set.insert(.l1) }
+        if pad.rightShoulder.isPressed { set.insert(.r1) }
+        if pad.leftTrigger.value > 0.25 { set.insert(.l2) }
+        if pad.rightTrigger.value > 0.25 { set.insert(.r2) }
+        if pad.leftThumbstickButton?.isPressed == true { set.insert(.l3) }
+        if pad.rightThumbstickButton?.isPressed == true { set.insert(.r3) }
+        if pad.buttonMenu.isPressed { set.insert(.menu) }
+        if pad.buttonOptions?.isPressed == true { set.insert(.options) }
+        return set
+    }
+
+    private static func readPad(_ controller: GCController, pressed: Set<PhysicalButton>, map: [PhysicalButton: RetroButton]) -> PadState {
         var state = PadState()
         var mask: UInt32 = 0
         if let pad = controller.extendedGamepad {
-            // Positional RetroPad mapping: South->B(Cross), East->A(Circle), West->Y(Square), North->X(Triangle)
-            if pad.buttonA.isPressed { mask |= retroBitB }
-            if pad.buttonB.isPressed { mask |= retroBitA }
-            if pad.buttonX.isPressed { mask |= retroBitY }
-            if pad.buttonY.isPressed { mask |= retroBitX }
-
-            if pad.leftShoulder.isPressed { mask |= retroBitL1 }
-            if pad.rightShoulder.isPressed { mask |= retroBitR1 }
-            if pad.leftTrigger.value > 0.25 { mask |= retroBitL2 }
-            if pad.rightTrigger.value > 0.25 { mask |= retroBitR2 }
-            if pad.leftThumbstickButton?.isPressed == true { mask |= retroBitL3 }
-            if pad.rightThumbstickButton?.isPressed == true { mask |= retroBitR3 }
-
-            if pad.buttonMenu.isPressed { mask |= retroBitStart }
-            if pad.buttonOptions?.isPressed == true { mask |= retroBitSelect }
+            // Default is positional: South->B(Cross), East->A(Circle), West->Y(Square), North->X(Triangle).
+            for button in pressed {
+                mask |= (map[button] ?? .none).bit
+            }
 
             if pad.dpad.up.isPressed || pad.leftThumbstick.yAxis.value > 0.35 { mask |= retroBitUp }
             if pad.dpad.down.isPressed || pad.leftThumbstick.yAxis.value < -0.35 { mask |= retroBitDown }
@@ -192,19 +273,59 @@ public final class ControllerInputManager: @unchecked Sendable {
         return state
     }
 
+    /// Player 1's current local input (touch controls + first controller), sent to netplay peers.
+    public func localPlayerPad() -> NetplayPad {
+        lock.lock()
+        defer { lock.unlock() }
+        return localPadLocked(slot: 0)
+    }
+
+    /// Feeds lockstep netplay input for every port; nil returns to local input.
+    public func setNetplayPads(_ pads: [NetplayPad]?) {
+        lock.lock()
+        netplayPads = pads
+        lock.unlock()
+    }
+
+    private func localPadLocked(slot: Int) -> NetplayPad {
+        let pad = physicalPads[slot]
+        guard slot == 0 else {
+            return NetplayPad(mask: pad.pressedMask, leftX: pad.leftX, leftY: pad.leftY, rightX: pad.rightX, rightY: pad.rightY)
+        }
+        return NetplayPad(
+            mask: virtualPressedMask | pad.pressedMask,
+            leftX: pad.leftX != 0 ? pad.leftX : virtualLeftX,
+            leftY: pad.leftY != 0 ? pad.leftY : virtualLeftY,
+            rightX: pad.rightX != 0 ? pad.rightX : virtualRightX,
+            rightY: pad.rightY != 0 ? pad.rightY : virtualRightY
+        )
+    }
+
     public func readInputState(port: UInt32, device: UInt32, index: UInt32, id: UInt32) -> Int16 {
         guard port < UInt32(Self.maxPlayers) else { return 0 }
         let slot = Int(port)
 
         lock.lock()
-        let pad = physicalPads[slot]
-        let isFirstPlayer = slot == 0
-        let combinedMask = isFirstPlayer ? (virtualPressedMask | pad.pressedMask) : pad.pressedMask
-        let lx = pad.leftX != 0 || !isFirstPlayer ? pad.leftX : virtualLeftX
-        let ly = pad.leftY != 0 || !isFirstPlayer ? pad.leftY : virtualLeftY
-        let rx = pad.rightX
-        let ry = pad.rightY
-        let ptrPressed = isFirstPlayer && pointerPressed
+        let combinedMask: UInt32
+        let lx, ly, rx, ry: Int16
+        let ptrPressed: Bool
+        if let netplayPads {
+            let remote = slot < netplayPads.count ? netplayPads[slot] : NetplayPad()
+            combinedMask = remote.mask
+            lx = remote.leftX
+            ly = remote.leftY
+            rx = remote.rightX
+            ry = remote.rightY
+            ptrPressed = false
+        } else {
+            let local = localPadLocked(slot: slot)
+            combinedMask = local.mask
+            lx = local.leftX
+            ly = local.leftY
+            rx = local.rightX
+            ry = local.rightY
+            ptrPressed = slot == 0 && pointerPressed
+        }
         let ptrX = pointerX
         let ptrY = pointerY
         lock.unlock()
@@ -249,11 +370,31 @@ public final class ControllerInputManager: @unchecked Sendable {
         virtualPressedMask = 0
         virtualLeftX = 0
         virtualLeftY = 0
+        virtualRightX = 0
+        virtualRightY = 0
         physicalPads = [PadState](repeating: PadState(), count: Self.maxPlayers)
         pointerPressed = false
         pointerX = 0
         pointerY = 0
         lock.unlock()
+    }
+
+    static func bit(for button: RetroButton) -> UInt32 {
+        switch button {
+        case .a: return retroBitA
+        case .b: return retroBitB
+        case .x: return retroBitX
+        case .y: return retroBitY
+        case .l1: return retroBitL1
+        case .r1: return retroBitR1
+        case .l2: return retroBitL2
+        case .r2: return retroBitR2
+        case .l3: return retroBitL3
+        case .r3: return retroBitR3
+        case .start: return retroBitStart
+        case .select: return retroBitSelect
+        case .none: return 0
+        }
     }
 
     private static func clampAnalog(_ value: Float) -> Int16 {

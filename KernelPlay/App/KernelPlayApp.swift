@@ -1,3 +1,4 @@
+import CoreSpotlight
 import SwiftUI
 import UIKit
 
@@ -14,6 +15,7 @@ struct KernelPlayApp: App {
     @State private var milestoneEngine = MilestoneEngine.shared
     @State private var retroAchievements = RetroAchievementsAccount.shared
     @Environment(\.scenePhase) private var scenePhase
+    @UIApplicationDelegateAdaptor(KernelPlayAppDelegate.self) private var appDelegate
 
     init() {
         StorageLayout.ensurePersistentDirectoriesExist()
@@ -38,7 +40,18 @@ struct KernelPlayApp: App {
                 // "Open in…", AirDrop and Files share sheet hand ROMs/zips to the app.
                 .onOpenURL { url in
                     guard url.isFileURL else { return }
+                    if url.pathExtension.lowercased() == "deltaskin" {
+                        _ = try? SkinStore.shared.importSkin(from: url)
+                        return
+                    }
                     Task { await LocalLibrary.shared.importFiles([url]) }
+                }
+                // Spotlight results and Handoff open the game straight away.
+                .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                    QuickLaunchCenter.shared.handle(activity: activity)
+                }
+                .onContinueUserActivity(QuickLaunchCenter.playActivityType) { activity in
+                    QuickLaunchCenter.shared.handle(activity: activity)
                 }
                 // Picks up games copied via Finder/iTunes or the Files app while we were away.
                 .onChange(of: scenePhase, initial: true) { _, phase in

@@ -17,6 +17,7 @@ public struct GameSessionView: View {
     @Environment(MilestoneEngine.self) private var milestones
     @Environment(RetroAchievementsAccount.self) private var retroAccount
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     let game: Game
 
@@ -40,9 +41,14 @@ public struct GameSessionView: View {
     @State private var isRestartingCore: Bool = false
     @State private var saveFeedback: String? = nil
     @State private var launchError: String? = nil
+    @State private var gameplay: GameplaySession
+    @State private var showSaveStates: Bool = false
+    @State private var showCheats: Bool = false
+    @State private var showNetplay: Bool = false
 
     public init(game: Game) {
         self.game = game
+        _gameplay = State(initialValue: GameplaySession(game: game))
     }
 
     public var body: some View {
@@ -68,6 +74,19 @@ public struct GameSessionView: View {
         }
         .overlay(alignment: .top) {
             AchievementToastOverlay()
+        }
+        .overlay(alignment: .top) {
+            if let toast = gameplay.toast {
+                Text(toast)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .kernelGlassSurface(cornerRadius: 16, fillOpacity: 0.55, borderOpacity: 0.16)
+                    .padding(.top, 56)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -103,6 +122,19 @@ public struct GameSessionView: View {
         }
         .sheet(isPresented: $showTVSheet) {
             TVCastSheet()
+        }
+        .sheet(isPresented: $showSaveStates) {
+            SaveStatesSheet(session: gameplay) {
+                Task { await closePauseOverlay() }
+            }
+        }
+        .sheet(isPresented: $showCheats) {
+            CheatsSheet(game: game, onApply: { gameplay.applyCheats() }, isLocked: isHardcoreLocked)
+        }
+        .sheet(isPresented: $showNetplay) {
+            NetplaySheet(netplay: gameplay.netplay) {
+                Task { await closePauseOverlay() }
+            }
         }
         .onDisappear {
             ExternalDisplayManager.shared.activeRenderer = nil
@@ -167,27 +199,35 @@ public struct GameSessionView: View {
 
     private var activeRenderSurface: some View {
         ZStack {
-            GeometryReader { geo in
-                let isLandscape = geo.size.width > geo.size.height
+            if let skinRep = activeSkinRepresentation {
+                skinSurface(skinRep, landscape: skinIsLandscape)
+            } else {
+                GeometryReader { geo in
+                    let isLandscape = geo.size.width > geo.size.height
+                    // With a controller and no touch pad, portrait play uses the whole screen
+                    // (centered) unless the user keeps the game at the top.
+                    let fillsScreen = isLandscape
+                        || (!touchControlsVisible && !GameplaySettingsStore.shared.prefs.controllerScreenAtTop)
 
-                VStack(spacing: 0) {
-                    renderContentView
-                        .frame(
-                            maxWidth: .infinity,
-                            maxHeight: isLandscape ? .infinity : geo.size.height * 0.56
-                        )
+                    VStack(spacing: 0) {
+                        renderContentView
+                            .frame(
+                                maxWidth: .infinity,
+                                maxHeight: fillsScreen ? .infinity : geo.size.height * 0.56
+                            )
 
-                    if !isLandscape {
-                        Spacer(minLength: 0)
+                        if !fillsScreen {
+                            Spacer(minLength: 0)
+                        }
                     }
                 }
-            }
 
-            if forceShowTouchControls || !(hasPhysicalController && settings.touchControlsAutoHide) {
-                TouchControllerOverlay(console: game.console, dolphinLayout: currentDolphinLayout) { event in
-                    coreLifecycleManager.activeCore?.sendInput(event)
+                if touchControlsVisible {
+                    TouchControllerOverlay(console: game.console, dolphinLayout: currentDolphinLayout) { event in
+                        coreLifecycleManager.activeCore?.sendInput(event)
+                    }
+                    .ignoresSafeArea()
                 }
-                .ignoresSafeArea()
             }
 
             // Discrete floating Kernel pause trigger & quick NDS screen orientation button
@@ -210,6 +250,75 @@ public struct GameSessionView: View {
                     }
 
                     Spacer()
+
+                    if gameplay.isAttached, gameplay.supportsExtras {
+                        if gameplay.canUseRewind {
+                            Image(systemName: "backward.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(gameplay.rewindActive ? .black : .white.opacity(0.85))
+                                .frame(width: 36, height: 36)
+                                .background(Circle().fill(gameplay.rewindActive ? Color.white : Color.clear))
+                                .kernelGlassSurface(cornerRadius: 18, fillOpacity: 0.35, borderOpacity: 0.14)
+                                .contentShape(Circle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 0)
+                                        .onChanged { _ in gameplay.setRewinding(true) }
+                                        .onEnded { _ in gameplay.setRewinding(false) }
+                                )
+                                .accessibilityLabel("Rebobinar (mantener)")
+                                .padding(.top, 10)
+                        }
+
+                        Button {
+                            gameplay.toggleFastForward()
+                        } label: {
+                            HStack(spacing: 2) {
+                                Image(systemName: "forward.fill")
+                                if gameplay.fastForwardActive {
+                                    Text("×\(GameplaySession.speedLabel(gameplay.fastForwardSpeed))")
+                                }
+                            }
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(gameplay.fastForwardActive ? .black : .white.opacity(0.85))
+                            .frame(minWidth: 36, minHeight: 36)
+                            .padding(.horizontal, gameplay.fastForwardActive ? 6 : 0)
+                            .background(Capsule().fill(gameplay.fastForwardActive ? Color.white : Color.clear))
+                            .kernelGlassSurface(cornerRadius: 18, fillOpacity: 0.35, borderOpacity: 0.14)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Avance rápido")
+                        .padding(.top, 10)
+                    }
+
+                    if gameplay.isRecording {
+                        Button {
+                            Task { await gameplay.toggleRecording() }
+                        } label: {
+                            Image(systemName: "record.circle.fill")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(KernelTheme.alertRed)
+                                .frame(width: 36, height: 36)
+                                .kernelGlassSurface(cornerRadius: 18, fillOpacity: 0.35, borderOpacity: 0.14)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Detener grabación")
+                        .padding(.top, 10)
+                    }
+
+                    if gameplay.isAttached {
+                        Button {
+                            Task { await gameplay.takeScreenshot() }
+                        } label: {
+                            Image(systemName: "camera.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 36, height: 36)
+                                .kernelGlassSurface(cornerRadius: 18, fillOpacity: 0.35, borderOpacity: 0.14)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Captura de pantalla")
+                        .padding(.top, 10)
+                    }
 
                     if game.console == .threeDS {
                         Button {
@@ -379,6 +488,44 @@ public struct GameSessionView: View {
                     .frame(maxWidth: 230)
                 }
 
+                if gameplay.isAttached {
+                    HStack(spacing: 10) {
+                        Text("Efecto de pantalla")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(KernelTheme.secondaryText)
+                        Spacer()
+                        Picker("Efecto", selection: Binding(
+                            get: { GameplaySettingsStore.shared.screenFilter(for: game.console) },
+                            set: { gameplay.setScreenFilter($0) }
+                        )) {
+                            ForEach(ScreenFilter.allCases) { filter in
+                                Text(filter.title).tag(filter)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .tint(.white)
+                    }
+                }
+
+                if gameplay.isAttached, gameplay.supportsExtras {
+                    HStack(spacing: 10) {
+                        Text("Avance rápido")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(KernelTheme.secondaryText)
+                        Spacer()
+                        Picker("Velocidad", selection: Binding(
+                            get: { gameplay.fastForwardSpeed },
+                            set: { gameplay.setFastForwardSpeed($0) }
+                        )) {
+                            ForEach(GameplaySettingsStore.speedChoices, id: \.self) { speed in
+                                Text("×\(GameplaySession.speedLabel(speed))").tag(speed)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 230)
+                    }
+                }
+
                 // Touch controls manual override
                 HStack {
                     Label(
@@ -528,14 +675,58 @@ public struct GameSessionView: View {
                         Label("Modo hardcore de RetroAchievements: estados guardados desactivados", systemImage: "lock.fill")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(KernelTheme.warningAmber)
-                    } else {
+                    } else if gameplay.isAttached {
                         HStack(spacing: 9) {
-                            KernelGlassPillButton(title: "Guardar (Slot 1)", systemImage: "square.and.arrow.down") {
-                                Task { await saveStateSlot1() }
+                            KernelGlassPillButton(title: "Guardado rápido", systemImage: "bolt.fill") {
+                                Task {
+                                    if await gameplay.save(to: .quick) {
+                                        saveFeedback = "Guardado rápido hecho."
+                                    }
+                                }
                             }
 
-                            KernelGlassPillButton(title: "Cargar (Slot 1)", systemImage: "square.and.arrow.up") {
-                                Task { await loadStateSlot1() }
+                            KernelGlassPillButton(title: "Cargar rápido", systemImage: "arrow.uturn.backward") {
+                                Task {
+                                    if await gameplay.load(from: .quick) {
+                                        await closePauseOverlay()
+                                    }
+                                }
+                            }
+                        }
+
+                        KernelGlassPillButton(title: "Partidas guardadas", systemImage: "square.stack.3d.up.fill") {
+                            showSaveStates = true
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+
+                    if gameplay.isAttached {
+                        HStack(spacing: 9) {
+                            if gameplay.supportsExtras, !isHardcoreLocked {
+                                KernelGlassPillButton(title: "Trucos", systemImage: "wand.and.rays") {
+                                    showCheats = true
+                                }
+                            }
+
+                            if gameplay.supportsExtras {
+                                KernelGlassPillButton(
+                                    title: gameplay.netplay.isActive ? "En red" : "Red local",
+                                    systemImage: "person.2.wave.2.fill"
+                                ) {
+                                    showNetplay = true
+                                }
+                            }
+
+                            if gameplay.canRecord || gameplay.isRecording {
+                                KernelGlassPillButton(
+                                    title: gameplay.isRecording ? "Parar vídeo" : "Grabar vídeo",
+                                    systemImage: gameplay.isRecording ? "stop.circle" : "record.circle"
+                                ) {
+                                    Task {
+                                        await gameplay.toggleRecording()
+                                        if gameplay.isRecording { await closePauseOverlay() }
+                                    }
+                                }
                             }
                         }
                     }
@@ -593,14 +784,69 @@ public struct GameSessionView: View {
 
     // MARK: - Pause / Save States / Streaming Session Lifecycle
 
-    private var saveStateSlot1URL: URL {
-        StorageLayout
-            .savesDirectory(console: game.console, gameID: game.id)
-            .appendingPathComponent("state_slot1.state", isDirectory: false)
+    private var touchControlsVisible: Bool {
+        forceShowTouchControls || !(hasPhysicalController && settings.touchControlsAutoHide)
+    }
+
+    // MARK: - Controller skins
+
+    private var skinIsLandscape: Bool { verticalSizeClass == .compact }
+
+    /// The imported skin layout for this console and orientation, if any (only with touch controls on).
+    private var activeSkinRepresentation: SkinRepresentation? {
+        guard touchControlsVisible, let skin = SkinStore.shared.selectedSkin(for: game.console) else { return nil }
+        let hasHomeIndicator = (UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.keyWindow?.safeAreaInsets.bottom ?? 0) > 0
+        return skin.representation(landscape: skinIsLandscape, edgeToEdge: hasHomeIndicator)
+    }
+
+    private func skinSurface(_ rep: SkinRepresentation, landscape: Bool) -> some View {
+        GeometryReader { geo in
+            let screen = rep.screenRect(in: geo.size, landscape: landscape)
+            ZStack(alignment: .topLeading) {
+                Color.black
+                renderContentView
+                    .frame(width: screen.width, height: screen.height)
+                    .offset(x: screen.minX, y: screen.minY)
+                SkinControllerOverlay(
+                    representation: rep,
+                    console: game.console,
+                    onInput: { event in coreLifecycleManager.activeCore?.sendInput(event) },
+                    onAction: { action, pressed in handleSkinAction(action, pressed: pressed) }
+                )
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+        }
+        .ignoresSafeArea()
+    }
+
+    private func handleSkinAction(_ action: SkinAction, pressed: Bool) {
+        switch action {
+        case .fastForward:
+            gameplay.setFastForward(pressed)
+        case .rewind:
+            gameplay.setRewinding(pressed)
+        case .menu:
+            if pressed { Task { await openPauseOverlay() } }
+        case .toggleFastForward:
+            if pressed { gameplay.toggleFastForward() }
+        case .quickSave:
+            if pressed { Task { _ = await gameplay.save(to: .quick) } }
+        case .quickLoad:
+            if pressed { Task { _ = await gameplay.load(from: .quick) } }
+        case .screenshot:
+            if pressed { Task { await gameplay.takeScreenshot() } }
+        }
     }
 
     private func openPauseOverlay() async {
+        guard !showPauseOverlay else { return }
         saveFeedback = nil
+        gameplay.setRewinding(false)
+        if gameplay.fastForwardActive {
+            gameplay.setFastForward(false)
+        }
         if let activeCore = coreLifecycleManager.activeCore {
             coreTelemetry = activeCore.currentFrameTelemetry()
             await activeCore.pause()
@@ -643,29 +889,6 @@ public struct GameSessionView: View {
     /// RetroAchievements hardcore forbids savestates while a linked account is playing.
     private var isHardcoreLocked: Bool {
         retroAccount.isLoggedIn && retroAccount.hardcoreEnabled
-    }
-
-    private func saveStateSlot1() async {
-        guard !isHardcoreLocked else { return }
-        guard let core = coreLifecycleManager.activeCore else { return }
-        do {
-            try await core.saveState(to: saveStateSlot1URL)
-            saveFeedback = "Estado Slot 1 guardado en Documents/Saves/\(game.console.rawValue)/"
-        } catch {
-            saveFeedback = error.localizedDescription
-        }
-    }
-
-    private func loadStateSlot1() async {
-        guard !isHardcoreLocked else { return }
-        guard let core = coreLifecycleManager.activeCore else { return }
-        do {
-            try await core.loadState(from: saveStateSlot1URL)
-            saveFeedback = "Estado Slot 1 cargado."
-            await closePauseOverlay()
-        } catch {
-            saveFeedback = error.localizedDescription
-        }
     }
 
     private func makeSessionVFS() -> any StreamVFSProtocol {
@@ -711,6 +934,7 @@ public struct GameSessionView: View {
                 streamVFS: vfs,
                 configuration: coreConfig
             )
+            GameplaySession.applyPreLaunchSettings()
             try await core.prepare(context: launchCtx)
             core.setVideoFilterNearest(settings.videoFilterNearest)
 
@@ -737,6 +961,10 @@ public struct GameSessionView: View {
                 let sessionGame = game
                 Task { @MainActor in
                     await RetroAchievementsRuntime.shared.start(game: sessionGame, core: libretroCore)
+                }
+                gameplay.attach(core: libretroCore, hardcore: isHardcoreLocked)
+                gameplay.onMenuRequest = {
+                    Task { await openPauseOverlay() }
                 }
             }
         } catch {
@@ -895,6 +1123,7 @@ public struct GameSessionView: View {
         telemetryTask?.cancel()
         telemetryTask = nil
         endPlaytimeTracking()
+        await gameplay.detach()
         RetroAchievementsRuntime.shared.stop()
         GameOptimizer.shared.endSession()
 

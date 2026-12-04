@@ -64,6 +64,46 @@ public struct SettingsView: View {
                     SettingsRow(title: "Imagen y controles", subtitle: "Filtro de píxeles y mandos", systemImage: "gamecontroller.fill", color: .blue)
                 }
                 NavigationLink {
+                    GameplaySettingsPage()
+                } label: {
+                    SettingsRow(
+                        title: "Partida",
+                        subtitle: "Avance rápido, rebobinar, autoguardado, efectos CRT y vibración",
+                        systemImage: "forward.fill",
+                        color: .teal
+                    )
+                }
+                NavigationLink {
+                    ControllerSettingsPage()
+                } label: {
+                    SettingsRow(
+                        title: "Mandos y atajos",
+                        subtitle: "Cambiar botones por consola y atajos con Select",
+                        systemImage: "l.joystick.tilt.left.fill",
+                        color: .mint
+                    )
+                }
+                NavigationLink {
+                    SkinsSettingsPage()
+                } label: {
+                    SettingsRow(
+                        title: "Skins de mando",
+                        subtitle: "Importa skins .deltaskin para los controles táctiles",
+                        systemImage: "paintpalette.fill",
+                        color: .orange
+                    )
+                }
+                NavigationLink {
+                    BackupSettingsPage()
+                } label: {
+                    SettingsRow(
+                        title: "Copia de seguridad",
+                        subtitle: "Partidas, estados, trucos y ajustes en Google Drive o Dropbox",
+                        systemImage: "externaldrive.fill.badge.icloud",
+                        color: .green
+                    )
+                }
+                NavigationLink {
                     OnlinePlaySettingsPage()
                 } label: {
                     SettingsRow(
