@@ -84,9 +84,18 @@ public final class CoreLifecycleManager {
                     )
                 }
                 let entryFn = unsafeBitCast(sym, to: KPCreateEmulatorCoreFn.self)
+                var achievementHooks: KPCoreAchievementHooks?
+                if let hooksSym = dlsym(handle, "kp_core_achievement_hooks") {
+                    let getHooks = unsafeBitCast(hooksSym, to: KPGetAchievementHooksFn.self)
+                    var hooks = KPCoreAchievementHooks()
+                    if getHooks(&hooks) == 0 {
+                        achievementHooks = hooks
+                    }
+                }
                 adapter = LibretroCoreAdapter(
                     spec: spec,
                     entryPoint: entryFn,
+                    achievementHooks: achievementHooks,
                     initialNearestFilter: AppSettingsStore.shared.videoFilterNearest
                 )
             }

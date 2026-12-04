@@ -47,6 +47,10 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
     private weak var attachedMetalLayer: CAMetalLayer?
     private var coreVTableBox: SendableCoreVTable?
     private var fallbackStreamBoxUnmanaged: Unmanaged<SwiftStreamFallbackBox>?
+    /// `kp_core_achievement_hooks` from the core framework (nil when the core does not export it).
+    private let achievementHooks: KPCoreAchievementHooks?
+    /// ROM stream kept for the RetroAchievements hash while the core runs.
+    private var achievementStreamVTable: CSStreamVTable?
 
     private var nominalFPS: Double = 60.0
     private var autoSaveTask: Task<Void, Never>?
@@ -55,10 +59,12 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
     public init(
         spec: ConsoleSpec,
         entryPoint: KPCreateEmulatorCoreFn,
+        achievementHooks: KPCoreAchievementHooks? = nil,
         initialNearestFilter: Bool = true
     ) {
         self.capabilities = EmulatorCoreCapabilities(spec: spec)
         self.entryFnBox = SendableCorePointer(fn: entryPoint)
+        self.achievementHooks = achievementHooks
         self.renderer = MetalVideoRenderer(useNearestFilter: initialNearestFilter)
         self.audioOutput = CoreAudioOutput(capacityFrames: 8192, initialSourceRate: 44_100.0)
         self.inputManager = ControllerInputManager()
@@ -128,6 +134,9 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         }
 
         let streamVTableBox = await resolveStreamVTable(for: launchContext)
+        stateLock.lock()
+        achievementStreamVTable = streamVTableBox.vtable
+        stateLock.unlock()
         let savesDir = launchContext.configuration.savesDirectory
         let systemDir = launchContext.configuration.systemFilesDirectory
         let fallbackSystemDir = StorageLayout.documentsRoot.appendingPathComponent("System", isDirectory: true)
@@ -314,6 +323,8 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
     }
 
     public func stop() async {
+        // rcheevos reads core memory every frame: unhook it before the core goes away.
+        kp_ra_detach_core()
         setState(.stopping)
         stopMaintenanceTasks()
 
@@ -326,6 +337,7 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         self.coreVTableBox = nil
         let retainedFallback = fallbackStreamBoxUnmanaged
         self.fallbackStreamBoxUnmanaged = nil
+        self.achievementStreamVTable = nil
         stateLock.unlock()
 
         if let box, let instance = box.vtable.instance {
@@ -389,6 +401,42 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         }
         await Task.detached(priority: .utility) {
             _ = sramFn(instance)
+        }.value
+    }
+
+    // MARK: - RetroAchievements
+
+    /// True when the core framework exposes its memory to rcheevos.
+    public var supportsRetroAchievements: Bool { achievementHooks != nil }
+
+    /// Maps the running core's memory for `consoleID` (RA console id) and hooks rc_client into
+    /// every emulated frame. Returns 0 on success.
+    public func attachRetroAchievements(consoleID: UInt32) -> Int32 {
+        stateLock.lock()
+        let instance = coreVTableBox?.vtable.instance
+        stateLock.unlock()
+        guard var hooks = achievementHooks, let instance else { return -1 }
+        return withUnsafePointer(to: &hooks) { hooksPtr in
+            kp_ra_attach_core(UnsafeMutableRawPointer(instance), UnsafeRawPointer(hooksPtr), consoleID)
+        }
+    }
+
+    /// RetroAchievements hash of the ROM, read through the same CloudStream used by the core.
+    public func retroAchievementsHash(consoleID: UInt32, fileExtension: String) async -> String? {
+        stateLock.lock()
+        let stream = achievementStreamVTable.map { SendableVTableBox(vtable: $0) }
+        stateLock.unlock()
+        guard let stream else { return nil }
+        let virtualPath = "kernelplay-rom." + fileExtension.lowercased()
+        return await Task.detached(priority: .utility) {
+            var vtable = stream.vtable
+            var hash = [CChar](repeating: 0, count: 33)
+            let ok: Int32 = withUnsafePointer(to: &vtable) { vtablePtr in
+                virtualPath.withCString { pathC in
+                    kp_ra_hash_rom(UnsafeRawPointer(vtablePtr), pathC, consoleID, &hash)
+                }
+            }
+            return ok == 1 ? String(cString: hash) : nil
         }.value
     }
 

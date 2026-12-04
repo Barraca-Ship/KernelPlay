@@ -83,6 +83,14 @@ jobs:
           path: build/Telegram
           key: ${{ steps.tg-cache.outputs.cache-primary-key }}
 
+      - name: Fetch rcheevos v12.5.0 (RetroAchievements, MIT)
+        run: |
+          rm -rf build/rcheevos
+          git clone --depth 1 -b v12.5.0 https://github.com/RetroAchievements/rcheevos.git build/rcheevos
+          # Its Clang module map would shadow the app bridging header; the C files are compiled directly.
+          rm -f build/rcheevos/include/module.modulemap
+          test -f build/rcheevos/src/rc_client.c
+
       - name: Generate Xcode Project
         run: xcodegen generate
 

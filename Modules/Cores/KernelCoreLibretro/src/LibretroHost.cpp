@@ -1,6 +1,7 @@
 #include "LibretroVfsBridge.hpp"
 #include "LibretroVulkanFrontend.hpp"
 #include "kernel_core_abi.h"
+#include "kernel_core_achievements.h"
 #include "libretro.h"
 
 #include <algorithm>
@@ -156,6 +157,13 @@ struct LibretroHostInstance {
     std::unique_ptr<kernelplay::LibretroVulkanFrontend> vulkan;
     using fn_set_stream_vtable_t = void (*)(const CSStreamVTable*);
     fn_set_stream_vtable_t set_stream_vtable = nullptr;
+
+    // Achievements (rcheevos in the host app): copy of the core's memory map + per-frame hook.
+    std::vector<struct retro_memory_descriptor> memory_descriptors;
+    struct retro_memory_map memory_map{};
+    std::mutex frame_cb_mutex;
+    void (*frame_cb)(void*) = nullptr;
+    void* frame_cb_context = nullptr;
 };
 
 std::mutex g_active_host_mutex;
@@ -492,8 +500,15 @@ bool RETRO_CALLCONV host_environment_callback(unsigned cmd, void* data) {
             emit_av_info(host);
             return true;
 
-        case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
+        case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: {
+            // The core may free its descriptor array after the call, so keep a copy for rcheevos.
+            if (!data) return false;
+            const auto* map = static_cast<const struct retro_memory_map*>(data);
+            host->memory_descriptors.assign(map->descriptors, map->descriptors + map->num_descriptors);
+            host->memory_map.descriptors = host->memory_descriptors.data();
+            host->memory_map.num_descriptors = static_cast<unsigned>(host->memory_descriptors.size());
             return true;
+        }
 
         case RETRO_ENVIRONMENT_SET_GEOMETRY:
             if (!data) return false;
@@ -832,6 +847,17 @@ void emulation_thread_main(LibretroHostInstance* host) {
             std::lock_guard<std::mutex> core_lock(host->core_mutex);
             if (!host->stop_requested.load() && host->game_loaded) {
                 host->syms.run();
+
+                void (*frame_cb)(void*) = nullptr;
+                void* frame_cb_context = nullptr;
+                {
+                    std::lock_guard<std::mutex> cb_lock(host->frame_cb_mutex);
+                    frame_cb = host->frame_cb;
+                    frame_cb_context = host->frame_cb_context;
+                }
+                if (frame_cb) {
+                    frame_cb(frame_cb_context);
+                }
             }
         }
 
@@ -1260,7 +1286,45 @@ void core_set_core_option(KPEmulatorCoreHandle instance, const char* key, const 
     host->options_dirty.store(true);
 }
 
+const void* core_get_memory_map(KPEmulatorCoreHandle instance) {
+    const auto* host = reinterpret_cast<const LibretroHostInstance*>(instance);
+    if (!host || !host->game_loaded || host->memory_descriptors.empty()) return nullptr;
+    return &host->memory_map;
+}
+
+int32_t core_get_memory_region(KPEmulatorCoreHandle instance, uint32_t retro_memory_id,
+                               uint8_t** out_data, size_t* out_size) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host || !host->game_loaded || !out_data || !out_size ||
+        !host->syms.get_memory_data || !host->syms.get_memory_size) {
+        return -1;
+    }
+    void* data = host->syms.get_memory_data(retro_memory_id);
+    const size_t size = host->syms.get_memory_size(retro_memory_id);
+    if (!data || size == 0) return -2;
+    *out_data = static_cast<uint8_t*>(data);
+    *out_size = size;
+    return 0;
+}
+
+void core_set_frame_callback(KPEmulatorCoreHandle instance, void (*on_frame)(void*), void* context) {
+    auto* host = reinterpret_cast<LibretroHostInstance*>(instance);
+    if (!host) return;
+    std::lock_guard<std::mutex> cb_lock(host->frame_cb_mutex);
+    host->frame_cb = on_frame;
+    host->frame_cb_context = on_frame ? context : nullptr;
+}
+
 } // namespace
+
+extern "C" __attribute__((visibility("default")))
+int32_t kp_core_achievement_hooks(KPCoreAchievementHooks* out_hooks) {
+    if (!out_hooks) return -1;
+    out_hooks->get_memory_map = &core_get_memory_map;
+    out_hooks->get_memory_region = &core_get_memory_region;
+    out_hooks->set_frame_callback = &core_set_frame_callback;
+    return 0;
+}
 
 extern "C" __attribute__((visibility("default")))
 int32_t kp_create_emulator_core(

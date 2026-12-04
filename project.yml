@@ -51,6 +51,14 @@ targets:
       - path: Modules/CloudStreamVFS/src
       - path: Modules/CloudStreamVFS/swift
       - path: Resources
+      # rcheevos (MIT), cloned by CI into build/rcheevos (see build-ios.yml).
+      - path: build/rcheevos/src
+        optional: true
+        group: ThirdParty/rcheevos
+        excludes:
+          - "**/rc_client_raintegration.c"
+          - "**/*.natvis"
+          - "**/*.md"
     dependencies:
       - target: KernelCoreLibretro
         embed: true
@@ -69,6 +77,14 @@ targets:
         INFOPLIST_FILE: KernelPlay/Info.plist
         CODE_SIGN_ENTITLEMENTS: KernelPlay/KernelPlay.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: KernelPlay/Core/Bridges/KernelPlay-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - $(PROJECT_DIR)/build/rcheevos/include
+          - $(PROJECT_DIR)/build/rcheevos/src
+          - $(PROJECT_DIR)/Modules/Cores/KernelCoreLibretro/include
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - "$(inherited)"
+          - "RC_CLIENT_SUPPORTS_HASH=1"
         ENABLE_TESTABILITY: YES
         SUPPORTS_MACCATALYST: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

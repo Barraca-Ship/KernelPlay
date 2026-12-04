@@ -470,6 +470,14 @@ public struct GameSessionView: View {
                         .foregroundStyle(KernelTheme.readyGreen)
                 }
 
+                if let retroStatus = retroAchievementsStatusText {
+                    Label(retroStatus, systemImage: "trophy.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                }
+
                 VStack(spacing: 9) {
                     KernelPrimaryPillButton(title: "Reanudar", systemImage: "play.fill") {
                         Task { await closePauseOverlay() }
@@ -569,6 +577,24 @@ public struct GameSessionView: View {
         history.resumeSession()
     }
 
+    /// One-line RetroAchievements session status for the pause menu (nil when no account is linked).
+    private var retroAchievementsStatusText: String? {
+        let runtime = RetroAchievementsRuntime.shared
+        switch runtime.phase {
+        case .inactive:
+            return nil
+        case .identifying:
+            return "RetroAchievements: identificando juego…"
+        case .loading:
+            return "RetroAchievements: cargando logros…"
+        case .active(let title):
+            let mode = runtime.hardcore ? " · hardcore" : ""
+            return "\(title): \(runtime.unlockedCount)/\(runtime.totalCount) logros · \(runtime.pointsUnlocked)/\(runtime.pointsTotal) pts\(mode)"
+        case .unavailable(let reason):
+            return "RetroAchievements: \(reason)"
+        }
+    }
+
     /// RetroAchievements hardcore forbids savestates while a linked account is playing.
     private var isHardcoreLocked: Bool {
         retroAccount.isLoggedIn && retroAccount.hardcoreEnabled
@@ -650,6 +676,12 @@ public struct GameSessionView: View {
                 isHeaderReady = true
             }
             beginPlaytimeTracking()
+            if let libretroCore = core as? LibretroCoreAdapter {
+                let sessionGame = game
+                Task { @MainActor in
+                    await RetroAchievementsRuntime.shared.start(game: sessionGame, core: libretroCore)
+                }
+            }
         } catch {
             launchError = error.localizedDescription
         }
@@ -762,6 +794,7 @@ public struct GameSessionView: View {
         telemetryTask?.cancel()
         telemetryTask = nil
         endPlaytimeTracking()
+        RetroAchievementsRuntime.shared.stop()
 
         if let activeCore = coreLifecycleManager.activeCore {
             await activeCore.saveSRAM()

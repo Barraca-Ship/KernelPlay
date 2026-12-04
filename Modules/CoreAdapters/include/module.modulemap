@@ -1,4 +1,5 @@
 module CCoreAdapters {
     header "kernel_core_abi.h"
+    header "kernel_core_achievements.h"
     export *
 }
