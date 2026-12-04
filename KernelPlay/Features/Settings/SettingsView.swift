@@ -6,6 +6,7 @@ public struct SettingsView: View {
     @Environment(CatalogService.self) private var catalogService
     @Environment(JITDetector.self) private var jitDetector
     @Environment(SystemFilesManager.self) private var systemFilesManager
+    @Environment(RetroAchievementsAccount.self) private var retroAchievements
 
     @State private var showAddSourceSheet = false
     @State private var showAddTeldriveSheet = false
@@ -20,6 +21,14 @@ public struct SettingsView: View {
         @Bindable var settings = settings
 
         List {
+            Section("Logros") {
+                NavigationLink {
+                    RetroAchievementsAccountView()
+                } label: {
+                    LabeledContent("RetroAchievements", value: retroAchievements.profile?.username ?? "Sin vincular")
+                }
+            }
+
             Section("Caché circular LRU (CloudStreamVFS)") {
                 Picker("Tope máximo en disco", selection: $settings.circularCacheLimit) {
                     ForEach(VFSCacheLimitOption.allCases) { option in

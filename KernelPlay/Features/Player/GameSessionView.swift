@@ -15,6 +15,7 @@ public struct GameSessionView: View {
     @Environment(MemoryDietManager.self) private var memoryDietManager
     @Environment(PlayHistoryStore.self) private var history
     @Environment(MilestoneEngine.self) private var milestones
+    @Environment(RetroAchievementsAccount.self) private var retroAccount
     @Environment(\.scenePhase) private var scenePhase
 
     let game: Game
@@ -475,13 +476,19 @@ public struct GameSessionView: View {
                     }
                     .frame(maxWidth: .infinity)
 
-                    HStack(spacing: 9) {
-                        KernelGlassPillButton(title: "Guardar (Slot 1)", systemImage: "square.and.arrow.down") {
-                            Task { await saveStateSlot1() }
-                        }
+                    if isHardcoreLocked {
+                        Label("Modo hardcore de RetroAchievements: estados guardados desactivados", systemImage: "lock.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(KernelTheme.warningAmber)
+                    } else {
+                        HStack(spacing: 9) {
+                            KernelGlassPillButton(title: "Guardar (Slot 1)", systemImage: "square.and.arrow.down") {
+                                Task { await saveStateSlot1() }
+                            }
 
-                        KernelGlassPillButton(title: "Cargar (Slot 1)", systemImage: "square.and.arrow.up") {
-                            Task { await loadStateSlot1() }
+                            KernelGlassPillButton(title: "Cargar (Slot 1)", systemImage: "square.and.arrow.up") {
+                                Task { await loadStateSlot1() }
+                            }
                         }
                     }
 
@@ -562,7 +569,13 @@ public struct GameSessionView: View {
         history.resumeSession()
     }
 
+    /// RetroAchievements hardcore forbids savestates while a linked account is playing.
+    private var isHardcoreLocked: Bool {
+        retroAccount.isLoggedIn && retroAccount.hardcoreEnabled
+    }
+
     private func saveStateSlot1() async {
+        guard !isHardcoreLocked else { return }
         guard let core = coreLifecycleManager.activeCore else { return }
         do {
             try await core.saveState(to: saveStateSlot1URL)
@@ -573,6 +586,7 @@ public struct GameSessionView: View {
     }
 
     private func loadStateSlot1() async {
+        guard !isHardcoreLocked else { return }
         guard let core = coreLifecycleManager.activeCore else { return }
         do {
             try await core.loadState(from: saveStateSlot1URL)

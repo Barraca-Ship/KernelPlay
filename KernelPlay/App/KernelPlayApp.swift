@@ -12,6 +12,7 @@ struct KernelPlayApp: App {
     @State private var memoryDietManager = MemoryDietManager.shared
     @State private var playHistoryStore = PlayHistoryStore.shared
     @State private var milestoneEngine = MilestoneEngine.shared
+    @State private var retroAchievements = RetroAchievementsAccount.shared
 
     init() {
         StorageLayout.ensurePersistentDirectoriesExist()
@@ -31,6 +32,8 @@ struct KernelPlayApp: App {
                 .environment(memoryDietManager)
                 .environment(playHistoryStore)
                 .environment(milestoneEngine)
+                .environment(retroAchievements)
+                .task { await retroAchievements.refresh() }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
                     playHistoryStore.endSession()
                     _ = StorageLayout.purgeAllResidualStreamCaches()

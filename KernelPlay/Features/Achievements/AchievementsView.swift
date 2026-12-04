@@ -21,6 +21,7 @@ public struct AchievementsView: View {
     @Environment(CatalogService.self) private var catalogService
     @Environment(PlayHistoryStore.self) private var history
     @Environment(MilestoneEngine.self) private var milestones
+    @Environment(RetroAchievementsAccount.self) private var retroAccount
 
     @State private var section: AchievementSection = .general
     @State private var showSettingsSheet = false
@@ -277,14 +278,49 @@ public struct AchievementsView: View {
     }
 
     private var retroAchievementsSection: some View {
-        infoCard(
-            symbol: "trophy.circle.fill",
-            title: "RetroAchievements",
-            text: "Logros oficiales de la comunidad RetroAchievements, verificados mientras juegas. "
-                + "Sistemas compatibles: PS1, PSP, N64, SNES, GBA, NDS, Mega Drive, GameCube y Wii. "
-                + "Switch y 3DS usan los hitos de KernelPlay. "
-                + "El inicio de sesión con tu cuenta llegará en la próxima actualización."
-        )
+        VStack(alignment: .leading, spacing: 12) {
+            NavigationLink {
+                RetroAchievementsAccountView()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: retroAccount.isLoggedIn ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.plus")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(Color(hex: "#F5C542"))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(retroAccount.profile?.username ?? "Vincular cuenta")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(KernelTheme.primaryText)
+                        Text(retroAccountSubtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(KernelTheme.secondaryText)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(KernelTheme.secondaryText)
+                }
+                .padding(16)
+                .kernelGlassSurface(cornerRadius: 16, fillOpacity: 0.22, borderOpacity: 0.10)
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, KernelTheme.horizontalPadding)
+
+            infoCard(
+                symbol: "trophy.circle.fill",
+                title: "RetroAchievements",
+                text: "Logros oficiales de la comunidad RetroAchievements, verificados mientras juegas. "
+                    + "Sistemas compatibles: PS1, PSP, N64, SNES, GBA, NDS, GameCube y Wii. "
+                    + "Switch y 3DS usan los hitos de KernelPlay."
+            )
+        }
+    }
+
+    private var retroAccountSubtitle: String {
+        guard let profile = retroAccount.profile else {
+            return "Inicia sesión para ganar logros oficiales"
+        }
+        let mode = retroAccount.hardcoreEnabled ? "Hardcore" : "Softcore"
+        return "\(profile.hardcoreScore) puntos · \(mode)"
     }
 
     private func infoCard(symbol: String, title: String, text: String) -> some View {
