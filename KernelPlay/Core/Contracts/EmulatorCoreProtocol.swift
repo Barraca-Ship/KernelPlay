@@ -104,6 +104,20 @@ public enum EmulatorCoreError: LocalizedError, Equatable, Sendable {
     }
 }
 
+/// PS1 has two embedded cores: PCSX-ReARMed (fast, NEON software GPU) and SwanStation
+/// (Vulkan hardware renderer with upscaling and PGXP). Only one is loaded per session.
+public enum PS1CoreEngine: String, Codable, CaseIterable, Sendable {
+    case performance
+    case quality
+
+    public var displayName: String {
+        switch self {
+        case .performance: return "Rendimiento (PCSX-ReARMed)"
+        case .quality: return "Calidad (SwanStation)"
+        }
+    }
+}
+
 public struct EmulatorCoreConfiguration: Equatable, Sendable {
     public var resolutionScale: Double
     public var graphicsBackend: GraphicsBackend
@@ -113,6 +127,10 @@ public struct EmulatorCoreConfiguration: Equatable, Sendable {
     public var savesDirectory: URL
     public var systemFilesDirectory: URL
     public var shaderCacheDirectory: URL
+    /// Which PS1 core to load (ignored for other consoles).
+    public var ps1Engine: PS1CoreEngine
+    /// libretro core options applied after the host seeds its defaults and before the ROM loads.
+    public var coreOptionOverrides: [String: String]
 
     public init(
         resolutionScale: Double = 1.0,
@@ -122,7 +140,9 @@ public struct EmulatorCoreConfiguration: Equatable, Sendable {
         blockSize: VFSBlockSizeOption = .fourMB,
         savesDirectory: URL,
         systemFilesDirectory: URL,
-        shaderCacheDirectory: URL
+        shaderCacheDirectory: URL,
+        ps1Engine: PS1CoreEngine = .performance,
+        coreOptionOverrides: [String: String] = [:]
     ) {
         self.resolutionScale = resolutionScale
         self.graphicsBackend = graphicsBackend
@@ -132,6 +152,8 @@ public struct EmulatorCoreConfiguration: Equatable, Sendable {
         self.savesDirectory = savesDirectory
         self.systemFilesDirectory = systemFilesDirectory
         self.shaderCacheDirectory = shaderCacheDirectory
+        self.ps1Engine = ps1Engine
+        self.coreOptionOverrides = coreOptionOverrides
     }
 }
 

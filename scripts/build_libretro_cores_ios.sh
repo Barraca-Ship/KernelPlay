@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Compiles Tier 5 libretro cores (mGBA, PCSX-ReARMed, Snes9x, melonDS)
-# from pinned upstream commits into isolated iOS arm64 dynamic .framework bundles.
+# Compiles the libretro cores (mGBA, PCSX-ReARMed, Snes9x, melonDS DS, Genesis Plus GX,
+# Mupen64Plus-Next, SwanStation) from pinned upstream commits into isolated iOS arm64
+# dynamic .framework bundles. Only one core is dlopen'd at a time at runtime.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${1:-$ROOT_DIR/build/Cores/iphoneos}"
@@ -17,8 +18,19 @@ PCSX_SHA="921faa093e588c892d702b96419af2196f3d08dc"
 SNES9X_REPO="https://github.com/libretro/snes9x.git"
 SNES9X_SHA="204ea1c0b851f960cbf223075eb1c25641cb483c"
 
-MELONDS_REPO="https://github.com/libretro/melonDS.git"
-MELONDS_SHA="4081e8358e66f1ea11879560be6b813dfeaab75a"
+# melonDS DS (JesseTG) v1.4.0: the maintained libretro port, replaces the legacy libretro/melonDS
+# fork. Packaged under the same CoreMelonDS.framework name.
+MELONDS_REPO="https://github.com/JesseTG/melonds-ds.git"
+MELONDS_SHA="f394adbacb5722ee97c1b37c8064da9a25818310"
+
+GPGX_REPO="https://github.com/libretro/Genesis-Plus-GX.git"
+GPGX_SHA="51348f65738b0c75f4b8b4488fbc67645e3769af"
+
+MUPEN_REPO="https://github.com/libretro/mupen64plus-libretro-nx.git"
+MUPEN_SHA="8623e490a8773fcb6c10f424cebbdb0ac44e88ea"
+
+SWAN_REPO="https://github.com/libretro/swanstation.git"
+SWAN_SHA="631f0fb31b809e0f889d7c551fe695788e39c1d3"
 
 CPU_COUNT="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 IOSSDK="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -239,29 +251,90 @@ fi
 }
 
 # ---------------------------------------------------------------------------
-# 4. CoreMelonDS.framework (NDS .nds — Interpreter No JIT, Software Renderer)
+# 4. CoreMelonDS.framework (melonDS DS: NDS/DSi, interpreter, software renderer)
 # ---------------------------------------------------------------------------
 build_melonds() {
 if is_core_cached "CoreMelonDS" "$MELONDS_SHA"; then
     echo "Cache hit: CoreMelonDS.framework ($MELONDS_SHA)"
     verify_framework_binary "CoreMelonDS"
 else
-    echo "=== Building CoreMelonDS.framework ($MELONDS_SHA) ==="
-    MDS_SRC="$WORK_DIR/melonDS"
+    echo "=== Building CoreMelonDS.framework (melonDS DS $MELONDS_SHA) ==="
+    MDS_SRC="$WORK_DIR/melonds-ds"
+    MDS_BUILD="$WORK_DIR/melonds-ds-build-ios"
+    rm -rf "$MDS_BUILD"
     clone_pinned "$MELONDS_REPO" "$MELONDS_SHA" "$MDS_SRC"
 
-    make -C "$MDS_SRC" \
-        platform=ios-arm64 \
-        IOSSDK="$IOSSDK" \
-        MINVERSION="-miphoneos-version-min=17.0" \
-        HAVE_OPENGL=0 \
-        -j"$CPU_COUNT"
+    # Same arguments as upstream's libretro iOS CI job (FetchContent pulls melonDS itself).
+    (
+        cd "$MDS_SRC"
+        CXXFLAGS="-Wno-deprecated-declarations -Wno-unknown-attributes"         cmake -S . -B "$MDS_BUILD"             --toolchain ./cmake/toolchain/ios.toolchain.cmake             -DPLATFORM=OS64             -DDEPLOYMENT_TARGET=17.0             -DBUILD_AS_SHARED_LIBRARY=ON             -DCMAKE_BUILD_TYPE=Release             -Wno-deprecated
+    )
+    cmake --build "$MDS_BUILD" --target melondsds_libretro --config Release --parallel "$CPU_COUNT"
 
-    MDS_DYLIB="$MDS_SRC/melonds_libretro_ios.dylib"
-    if [ ! -f "$MDS_DYLIB" ]; then
-        MDS_DYLIB="$(find "$MDS_SRC" -maxdepth 2 -name '*melonds*libretro*.dylib' | head -n 1)"
-    fi
-    package_framework "CoreMelonDS" "com.kernelplay.core.melonds" "$MDS_DYLIB" "$MELONDS_SHA"
+    MDS_DYLIB="$(find "$MDS_BUILD" -name 'melondsds_libretro*.dylib' | head -n 1)"
+    package_framework "CoreMelonDS" "com.kernelplay.core.melondsds" "$MDS_DYLIB" "$MELONDS_SHA"
+fi
+}
+
+# ---------------------------------------------------------------------------
+# 5. CoreGenesisPlusGX.framework (Mega Drive / Genesis, Master System, Game Gear, Sega CD)
+# ---------------------------------------------------------------------------
+build_gpgx() {
+if is_core_cached "CoreGenesisPlusGX" "$GPGX_SHA"; then
+    echo "Cache hit: CoreGenesisPlusGX.framework ($GPGX_SHA)"
+    verify_framework_binary "CoreGenesisPlusGX"
+else
+    echo "=== Building CoreGenesisPlusGX.framework ($GPGX_SHA) ==="
+    GPGX_SRC="$WORK_DIR/genesis_plus_gx"
+    clone_pinned "$GPGX_REPO" "$GPGX_SHA" "$GPGX_SRC"
+
+    make -C "$GPGX_SRC" -f Makefile.libretro         platform=ios-arm64         IOSSDK="$IOSSDK"         MINVERSION="-miphoneos-version-min=17.0"         -j"$CPU_COUNT"
+
+    GPGX_DYLIB="$(find "$GPGX_SRC" -maxdepth 1 -name 'genesis_plus_gx*libretro*.dylib' | head -n 1)"
+    package_framework "CoreGenesisPlusGX" "com.kernelplay.core.genesisplusgx" "$GPGX_DYLIB" "$GPGX_SHA"
+fi
+}
+
+# ---------------------------------------------------------------------------
+# 6. CoreMupen64PlusNext.framework (N64: cached interpreter, ParaLLEl-RDP over Vulkan)
+# ---------------------------------------------------------------------------
+build_mupen64plus_next() {
+if is_core_cached "CoreMupen64PlusNext" "$MUPEN_SHA"; then
+    echo "Cache hit: CoreMupen64PlusNext.framework ($MUPEN_SHA)"
+    verify_framework_binary "CoreMupen64PlusNext"
+else
+    echo "=== Building CoreMupen64PlusNext.framework ($MUPEN_SHA) ==="
+    MUPEN_SRC="$WORK_DIR/mupen64plus-next"
+    clone_pinned "$MUPEN_REPO" "$MUPEN_SHA" "$MUPEN_SRC"
+
+    # platform=ios-arm64 enables ParaLLEl-RDP/RSP + LLE and disables the CPU dynarec (no JIT).
+    make -C "$MUPEN_SRC"         platform=ios-arm64         IOSSDK="$IOSSDK"         -j"$CPU_COUNT"
+
+    MUPEN_DYLIB="$(find "$MUPEN_SRC" -maxdepth 1 -name 'mupen64plus_next*libretro*.dylib' | head -n 1)"
+    package_framework "CoreMupen64PlusNext" "com.kernelplay.core.mupen64plusnext" "$MUPEN_DYLIB" "$MUPEN_SHA"
+fi
+}
+
+# ---------------------------------------------------------------------------
+# 7. CoreSwanStation.framework (PS1 quality core: Vulkan HW renderer, upscaling, PGXP)
+# ---------------------------------------------------------------------------
+build_swanstation() {
+if is_core_cached "CoreSwanStation" "$SWAN_SHA"; then
+    echo "Cache hit: CoreSwanStation.framework ($SWAN_SHA)"
+    verify_framework_binary "CoreSwanStation"
+else
+    echo "=== Building CoreSwanStation.framework ($SWAN_SHA) ==="
+    SWAN_SRC="$WORK_DIR/swanstation"
+    SWAN_BUILD="$WORK_DIR/swanstation-build-ios"
+    rm -rf "$SWAN_BUILD"
+    clone_pinned "$SWAN_REPO" "$SWAN_SHA" "$SWAN_SRC"
+    git -C "$SWAN_SRC" submodule update --init --recursive --depth 1 || true
+
+    cmake -S "$SWAN_SRC" -B "$SWAN_BUILD"         -DCMAKE_BUILD_TYPE=Release         -DCMAKE_POSITION_INDEPENDENT_CODE=ON         -DIOS=ON         -DCMAKE_SYSTEM_NAME=iOS         -DCMAKE_SYSTEM_PROCESSOR=arm64         -DCMAKE_OSX_SYSROOT="$IOSSDK"         -DCMAKE_OSX_ARCHITECTURES=arm64         -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0         -DCMAKE_C_FLAGS="-DIOS"         -DCMAKE_CXX_FLAGS="-DIOS"         -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local"
+    cmake --build "$SWAN_BUILD" --target swanstation_libretro --parallel "$CPU_COUNT"
+
+    SWAN_DYLIB="$(find "$SWAN_BUILD" -name 'swanstation_libretro*.dylib' | head -n 1)"
+    package_framework "CoreSwanStation" "com.kernelplay.core.swanstation" "$SWAN_DYLIB" "$SWAN_SHA"
 fi
 }
 
@@ -269,7 +342,7 @@ fi
 # Build every core even if one fails, so a single CI run surfaces all errors.
 # ---------------------------------------------------------------------------
 FAILED_CORES=()
-for builder in build_mgba build_pcsx build_snes9x build_melonds; do
+for builder in build_mgba build_pcsx build_snes9x build_melonds build_gpgx build_mupen64plus_next build_swanstation; do
     set +e
     ( set -euo pipefail; "$builder" )
     rc=$?
@@ -285,4 +358,4 @@ if [ "${#FAILED_CORES[@]}" -ne 0 ]; then
     exit 1
 fi
 
-echo "All 4 libretro iOS arm64 frameworks ready under $OUT_DIR"
+echo "All 7 libretro iOS arm64 frameworks ready under $OUT_DIR"

@@ -470,6 +470,25 @@ public struct GameSessionView: View {
                         .foregroundStyle(KernelTheme.readyGreen)
                 }
 
+                if let optimizerStatus = GameOptimizer.shared.statusText {
+                    Label(optimizerStatus, systemImage: "speedometer")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                }
+
+                if let pending = GameOptimizer.shared.pendingRestartStep {
+                    Button {
+                        Task { await applyPendingOptimization() }
+                    } label: {
+                        Label("Aplicar ahora: \(pending.title)", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isRestartingCore)
+                }
+
                 if let retroStatus = retroAchievementsStatusText {
                     Label(retroStatus, systemImage: "trophy.fill")
                         .font(.system(size: 12, weight: .semibold))
@@ -630,7 +649,9 @@ public struct GameSessionView: View {
         return NativeCloudStreamVFS()
     }
 
-    private func startStreamingSession() async {
+    /// `allowQualityFallback`: when SwanStation (PS1 quality engine) fails to boot, the optimizer
+    /// marks it unusable on this device and the launch is retried once with PCSX-ReARMed.
+    private func startStreamingSession(allowQualityFallback: Bool = true) async {
         let vfs = makeSessionVFS()
         activeVFS = vfs
         await memoryDietManager.engageGameDietMode(for: vfs)
@@ -649,6 +670,7 @@ public struct GameSessionView: View {
             }
         }
 
+        var launchedConfig: EmulatorCoreConfiguration?
         do {
             let core = try await coreLifecycleManager.loadCore(for: game.console)
             let auth = catalogService.authCredential(for: game)
@@ -656,6 +678,7 @@ public struct GameSessionView: View {
             let vfsConfig = settings.makeVFSConfiguration(for: game, auth: auth, sourceProfile: profile)
             let descriptor = try await vfs.open(game: game, configuration: vfsConfig)
             let coreConfig = settings.makeCoreConfiguration(for: game)
+            launchedConfig = coreConfig
             let launchCtx = CoreLaunchContext(
                 game: game,
                 remoteDescriptor: descriptor,
@@ -677,12 +700,26 @@ public struct GameSessionView: View {
             }
             beginPlaytimeTracking()
             if let libretroCore = core as? LibretroCoreAdapter {
+                GameOptimizer.shared.beginSession(
+                    game: game,
+                    core: libretroCore,
+                    plan: coreConfig,
+                    ps1Choice: settings.ps1EngineChoice,
+                    autoOptimize: settings.autoOptimizeEnabled
+                )
                 let sessionGame = game
                 Task { @MainActor in
                     await RetroAchievementsRuntime.shared.start(game: sessionGame, core: libretroCore)
                 }
             }
         } catch {
+            if allowQualityFallback, game.console == .ps1, let launchedConfig, launchedConfig.ps1Engine == .quality {
+                GameOptimizer.shared.reportLaunchFailure(game: game, plan: launchedConfig)
+                await shutdownAndPurgeSession()
+                launchError = nil
+                await startStreamingSession(allowQualityFallback: false)
+                return
+            }
             launchError = error.localizedDescription
         }
     }
@@ -713,26 +750,46 @@ public struct GameSessionView: View {
 
     private var pspScaleBinding: Binding<Int> {
         Binding(
-            get: { min(max(Int(settings.resolutionScale.rounded()), 1), 3) },
+            get: { min(max(Int(effectiveResolutionScale.rounded()), 1), 3) },
             set: { newValue in
-                let current = min(max(Int(settings.resolutionScale.rounded()), 1), 3)
+                let current = min(max(Int(effectiveResolutionScale.rounded()), 1), 3)
                 guard newValue != current, !isRestartingCore else { return }
                 settings.resolutionScale = Double(newValue)
+                if settings.autoOptimizeEnabled {
+                    GameOptimizer.shared.pinResolution(Double(newValue), for: game, ps1Choice: settings.ps1EngineChoice)
+                }
                 Task { await restartCoreForResolutionChange() }
             }
         )
     }
 
+    /// Scale the running core launched with (the optimizer's rung when auto mode is on).
+    private var effectiveResolutionScale: Double {
+        if settings.autoOptimizeEnabled, let step = GameOptimizer.shared.activeStep {
+            return step.resolutionScale
+        }
+        return settings.resolutionScale
+    }
+
+    /// Restarts on the lighter rung the optimizer queued. A PS1 engine switch can't reuse the
+    /// save state (different core), so progress is only carried when the engine stays the same.
+    private func applyPendingOptimization() async {
+        guard let pending = GameOptimizer.shared.pendingRestartStep else { return }
+        let sameEngine = pending.ps1Engine == GameOptimizer.shared.activeStep?.ps1Engine
+        GameOptimizer.shared.clearPendingRestart()
+        await restartCoreForResolutionChange(carryState: game.console != .ps1 || sameEngine)
+    }
+
     /// PPSSPP sizes its Vulkan render targets at context creation, so a new internal resolution
     /// needs a fresh core instance. Progress is carried over with a temporary save state.
-    private func restartCoreForResolutionChange() async {
+    private func restartCoreForResolutionChange(carryState carry: Bool = true) async {
         isRestartingCore = true
         defer { isRestartingCore = false }
 
         let carryState = StorageLayout.savesDirectory(console: game.console, gameID: game.id)
             .appendingPathComponent("resolution_restart.state", isDirectory: false)
         var hasCarryState = false
-        if let core = coreLifecycleManager.activeCore {
+        if carry, let core = coreLifecycleManager.activeCore {
             hasCarryState = (try? await core.saveState(to: carryState)) != nil
         }
 
@@ -783,9 +840,10 @@ public struct GameSessionView: View {
 
     private func toggleNDSScreenLayout() async {
         ndsHorizontalLayout.toggle()
-        let layoutValue = ndsHorizontalLayout ? "Left/Right" : "Top/Bottom"
+        // melonDS DS layout values (`melonds_screen_layout1`).
+        let layoutValue = ndsHorizontalLayout ? "left-right" : "top-bottom"
         await coreLifecycleManager.activeCore?.setCoreOption(
-            key: "melonds_screen_layout",
+            key: "melonds_screen_layout1",
             value: layoutValue
         )
     }
@@ -795,6 +853,7 @@ public struct GameSessionView: View {
         telemetryTask = nil
         endPlaytimeTracking()
         RetroAchievementsRuntime.shared.stop()
+        GameOptimizer.shared.endSession()
 
         if let activeCore = coreLifecycleManager.activeCore {
             await activeCore.saveSRAM()

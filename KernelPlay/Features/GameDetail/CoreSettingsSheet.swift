@@ -24,6 +24,28 @@ public struct CoreSettingsSheet: View {
                     LabeledContent("Hook E/S", value: game.consoleSpec.ioHookDescription)
                 }
 
+                Section {
+                    Toggle("Optimizar automáticamente", isOn: $settings.autoOptimizeEnabled)
+                    LabeledContent("Dispositivo", value: GameOptimizer.shared.deviceSummary)
+                    if settings.autoOptimizeEnabled {
+                        LabeledContent(
+                            "Próxima partida",
+                            value: GameOptimizer.shared.previewStepTitle(for: game, ps1Choice: settings.ps1EngineChoice)
+                        )
+                    }
+                    if game.console == .ps1 {
+                        Picker("Motor PS1", selection: $settings.ps1EngineChoice) {
+                            ForEach(PS1EngineChoice.allCases) { choice in
+                                Text(choice.displayName).tag(choice)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Optimización automática")
+                } footer: {
+                    Text("Elige la calidad según tu dispositivo y aprende de cada partida: baja la resolución o activa el salto de frames si el juego no va a velocidad completa o el móvil se calienta, y la sube cuando va sobrado. Todo se calcula en el dispositivo.")
+                }
+
                 Section("Gráficos y resolución") {
                     Picker("Backend gráfico", selection: $settings.graphicsBackend) {
                         ForEach(GraphicsBackend.allCases) { backend in
@@ -35,10 +57,11 @@ public struct CoreSettingsSheet: View {
                         HStack {
                             Text("Escala de resolución")
                             Spacer()
-                            Text(String(format: "%.1fx", settings.resolutionScale))
+                            Text(settings.autoOptimizeEnabled ? "Automática" : String(format: "%.1fx", settings.resolutionScale))
                                 .foregroundStyle(KernelTheme.secondaryText)
                         }
                         Slider(value: $settings.resolutionScale, in: 1.0...3.0, step: 0.5)
+                            .disabled(settings.autoOptimizeEnabled)
                     }
 
                     Toggle("Conservar caché de shaders", isOn: $settings.persistShaderCache)

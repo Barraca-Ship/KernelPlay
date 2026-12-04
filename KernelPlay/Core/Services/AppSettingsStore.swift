@@ -33,6 +33,14 @@ public final class AppSettingsStore {
     public var videoFilterNearest: Bool {
         didSet { persist() }
     }
+    /// On-device optimizer: picks resolution/engine per game and device and adapts while playing.
+    public var autoOptimizeEnabled: Bool {
+        didSet { persist() }
+    }
+    /// PS1 engine: automatic (optimizer), or forced performance/quality core.
+    public var ps1EngineChoice: PS1EngineChoice {
+        didSet { persist() }
+    }
 
     private struct StoredPrefs: Codable {
         var circularCacheLimit: VFSCacheLimitOption
@@ -44,6 +52,8 @@ public final class AppSettingsStore {
         var webDAVSaveSyncURL: String
         var touchControlsAutoHide: Bool
         var videoFilterNearest: Bool?
+        var autoOptimizeEnabled: Bool?
+        var ps1EngineChoice: PS1EngineChoice?
     }
 
     private let prefsURL: URL
@@ -63,6 +73,8 @@ public final class AppSettingsStore {
             self.webDAVSaveSyncURL = decoded.webDAVSaveSyncURL
             self.touchControlsAutoHide = decoded.touchControlsAutoHide
             self.videoFilterNearest = decoded.videoFilterNearest ?? true
+            self.autoOptimizeEnabled = decoded.autoOptimizeEnabled ?? true
+            self.ps1EngineChoice = decoded.ps1EngineChoice ?? .automatic
         } else {
             self.circularCacheLimit = .threeGB
             self.defaultBlockSize = .fourMB
@@ -73,6 +85,8 @@ public final class AppSettingsStore {
             self.webDAVSaveSyncURL = ""
             self.touchControlsAutoHide = true
             self.videoFilterNearest = true
+            self.autoOptimizeEnabled = true
+            self.ps1EngineChoice = .automatic
         }
     }
 
@@ -116,15 +130,23 @@ public final class AppSettingsStore {
     }
 
     public func makeCoreConfiguration(for game: Game) -> EmulatorCoreConfiguration {
-        EmulatorCoreConfiguration(
-            resolutionScale: resolutionScale,
+        let plan = GameOptimizer.shared.launchPlan(
+            for: game,
+            autoOptimize: autoOptimizeEnabled,
+            manualScale: resolutionScale,
+            ps1Choice: ps1EngineChoice
+        )
+        return EmulatorCoreConfiguration(
+            resolutionScale: plan.resolutionScale,
             graphicsBackend: graphicsBackend,
             enableShaderCache: persistShaderCache,
             cacheLimit: circularCacheLimit,
             blockSize: game.consoleSpec.defaultBlockSize,
             savesDirectory: StorageLayout.savesDirectory(console: game.console, gameID: game.id),
             systemFilesDirectory: StorageLayout.systemFilesDirectory(console: game.console),
-            shaderCacheDirectory: StorageLayout.shaderCacheDirectory(console: game.console, gameID: game.id)
+            shaderCacheDirectory: StorageLayout.shaderCacheDirectory(console: game.console, gameID: game.id),
+            ps1Engine: plan.ps1Engine,
+            coreOptionOverrides: plan.coreOptions
         )
     }
 
@@ -138,7 +160,9 @@ public final class AppSettingsStore {
             iCloudSaveSyncEnabled: iCloudSaveSyncEnabled,
             webDAVSaveSyncURL: webDAVSaveSyncURL,
             touchControlsAutoHide: touchControlsAutoHide,
-            videoFilterNearest: videoFilterNearest
+            videoFilterNearest: videoFilterNearest,
+            autoOptimizeEnabled: autoOptimizeEnabled,
+            ps1EngineChoice: ps1EngineChoice
         )
         if let data = try? JSONEncoder().encode(payload) {
             try? data.write(to: prefsURL, options: .atomic)

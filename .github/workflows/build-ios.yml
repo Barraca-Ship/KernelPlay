@@ -116,9 +116,27 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/Cores/iphoneos/CoreMelonDS.framework
-          key: ios-arm64-v2-CoreMelonDS-4081e8358e66
+          key: ios-arm64-v3-CoreMelonDS-melondsds-f394adbacb57
 
-      - name: Build & Verify Libretro iOS arm64 Cores (mGBA, PCSX-ReARMed, Snes9x, melonDS)
+      - name: Cache CoreGenesisPlusGX (arm64)
+        uses: actions/cache@v4
+        with:
+          path: build/Cores/iphoneos/CoreGenesisPlusGX.framework
+          key: ios-arm64-v2-CoreGenesisPlusGX-51348f65738b
+
+      - name: Cache CoreMupen64PlusNext (arm64)
+        uses: actions/cache@v4
+        with:
+          path: build/Cores/iphoneos/CoreMupen64PlusNext.framework
+          key: ios-arm64-v2-CoreMupen64PlusNext-8623e490a877
+
+      - name: Cache CoreSwanStation (arm64)
+        uses: actions/cache@v4
+        with:
+          path: build/Cores/iphoneos/CoreSwanStation.framework
+          key: ios-arm64-v2-CoreSwanStation-631f0fb31b80
+
+      - name: Build & Verify Libretro iOS arm64 Cores (mGBA, PCSX-ReARMed, Snes9x, melonDS DS, Genesis Plus GX, Mupen64Plus-Next, SwanStation)
         run: |
           chmod +x scripts/build_libretro_cores_ios.sh
           bash scripts/build_libretro_cores_ios.sh build/Cores/iphoneos build/CoreSources
@@ -270,6 +288,9 @@ jobs:
           cp -R build/Cores/iphoneos/CorePCSXReARMed.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/CoreSnes9x.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/CoreMelonDS.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/CoreGenesisPlusGX.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/CoreMupen64PlusNext.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
+          cp -R build/Cores/iphoneos/CoreSwanStation.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/KernelCorePPSSPP.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/KernelCoreAzahar.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
           cp -R build/Cores/iphoneos/KernelCoreDolphin.framework build/ipa_stage/Payload/KernelPlay.app/Frameworks/
@@ -281,7 +302,7 @@ jobs:
           rm -f build/ipa_stage/Payload/KernelPlay.app/Frameworks/*.framework/.kernel-core-sha
 
           echo "=== Verifying Embedded arm64 Frameworks in KernelPlay.app/Frameworks ==="
-          for fw in KernelCoreLibretro CoreMGBA CorePCSXReARMed CoreSnes9x CoreMelonDS KernelCorePPSSPP KernelCoreAzahar KernelCoreDolphin KernelCoreMeloVertex MeloVertexRyujinx SDL2 BreakpointJIT MoltenVK; do
+          for fw in KernelCoreLibretro CoreMGBA CorePCSXReARMed CoreSnes9x CoreMelonDS CoreGenesisPlusGX CoreMupen64PlusNext CoreSwanStation KernelCorePPSSPP KernelCoreAzahar KernelCoreDolphin KernelCoreMeloVertex MeloVertexRyujinx SDL2 BreakpointJIT MoltenVK; do
             BIN="build/ipa_stage/Payload/KernelPlay.app/Frameworks/${fw}.framework/${fw}"
             test -f "$BIN"
             LIPO_OUT="$(lipo -info "$BIN")"

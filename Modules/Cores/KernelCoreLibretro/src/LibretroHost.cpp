@@ -279,13 +279,18 @@ void seed_curated_core_options(LibretroHostInstance* host) {
     host->core_options["snes9x_reduce_sprite_flicker"] = "disabled";
     host->core_options["snes9x_overclock_superfx"] = "100%";
 
-    // melonDS options: direct touch input via RETRO_DEVICE_POINTER, direct FreeBIOS boot fallback, No JIT
-    host->core_options["melonds_touch_mode"] = "Touch";
-    host->core_options["melonds_boot_directly"] = "enabled";
-    host->core_options["melonds_screen_layout"] = "Top/Bottom";
+    // melonDS DS: touch via RETRO_DEVICE_POINTER, direct boot with the user's BIOS/firmware when
+    // present (falls back to the built-in FreeBIOS), interpreter (no JIT), software renderer
+    // (the host only offers Vulkan HW render). Layout switched live from the session toolbar.
+    host->core_options["melonds_console_mode"] = "ds";
+    host->core_options["melonds_sysfile_mode"] = "native";
+    host->core_options["melonds_boot_mode"] = "direct";
+    host->core_options["melonds_touch_mode"] = "touch";
+    host->core_options["melonds_number_of_screen_layouts"] = "1";
+    host->core_options["melonds_screen_layout1"] = "top-bottom";
     host->core_options["melonds_screen_gap"] = "0";
     host->core_options["melonds_jit_enable"] = "disabled";
-    host->core_options["melonds_opengl_renderer"] = "disabled";
+    host->core_options["melonds_render_mode"] = "software";
 
     // PPSSPP (Phase 4A): IR interpreter unless a JIT enabler attached (CS_DEBUGGED), Vulkan via
     // MoltenVK, internal resolution from the session's resolution scale (1x/2x/3x).
@@ -295,7 +300,7 @@ void seed_curated_core_options(LibretroHostInstance* host) {
     const int scale = std::clamp(static_cast<int>(std::lround(host->params.resolution_scale)), 1, 3);
     host->core_options["ppsspp_internal_resolution"] =
         scale == 3 ? "1440x816" : (scale == 2 ? "960x544" : "480x272");
-    host->core_options["ppsspp_frameskip"] = "Off";
+    host->core_options["ppsspp_frameskip"] = "disabled";
     host->core_options["ppsspp_fast_memory"] = "enabled";
     host->core_options["ppsspp_language"] = "Automatic";
 
@@ -332,6 +337,34 @@ void seed_curated_core_options(LibretroHostInstance* host) {
     host->core_options["dolphin_wiimote_default_device"] = "nunchuk";
     host->core_options["dolphin_ir_mode"] = "2"; // Wiimote pointer follows RETRO_DEVICE_POINTER (touch)
     host->core_options["dolphin_widescreen_hack"] = "disabled";
+
+    // SwanStation (PS1 quality engine): Vulkan HW renderer via MoltenVK, internal resolution from
+    // the session scale, PGXP geometry correction. The recompiler needs JIT; without it the
+    // cached interpreter is used (the recompiler would fault on W^X pages).
+    host->core_options["swanstation_GPU_Renderer"] = "Vulkan";
+    host->core_options["swanstation_GPU_ResolutionScale"] = std::to_string(scale);
+    host->core_options["swanstation_GPU_PGXPEnable"] = "true";
+    host->core_options["swanstation_GPU_PGXPCulling"] = "true";
+    host->core_options["swanstation_GPU_TrueColor"] = "true";
+    host->core_options["swanstation_CPU_ExecutionMode"] = jit ? "Recompiler" : "CachedInterpreter";
+    host->core_options["swanstation_CPU_FastmemMode"] = "LUT";
+    host->core_options["swanstation_CDROM_LoadImageToRAM"] = "false";
+    host->core_options["swanstation_CDROM_PreCacheCHD"] = "false";
+    host->core_options["swanstation_Console_Region"] = "Auto";
+
+    // Mupen64Plus-Next: GLideN64 needs GL (not offered), so ParaLLEl-RDP over Vulkan, which
+    // requires an LLE RSP: ParaLLEl-RSP (Lightning JIT) only with a JIT enabler, CXD4 otherwise.
+    // The iOS build has no CPU dynarec, so the cached interpreter is the fastest R4300 backend.
+    host->core_options["mupen64plus-rdp-plugin"] = "parallel";
+    host->core_options["mupen64plus-rsp-plugin"] = jit ? "parallel" : "cxd4";
+    host->core_options["mupen64plus-cpucore"] = "cached_interpreter";
+    host->core_options["mupen64plus-parallel-rdp-upscaling"] = scale >= 2 ? "2x" : "1x";
+    host->core_options["mupen64plus-parallel-rdp-synchronous"] = "True";
+    host->core_options["mupen64plus-FrameDuping"] = "True";
+
+    // Genesis Plus GX: cheap core, upstream defaults except auto region/hardware detection.
+    host->core_options["genesis_plus_gx_system_hw"] = "auto";
+    host->core_options["genesis_plus_gx_region_detect"] = "auto";
 }
 
 void register_option_if_unset(LibretroHostInstance* host, const char* key, const char* def_val) {

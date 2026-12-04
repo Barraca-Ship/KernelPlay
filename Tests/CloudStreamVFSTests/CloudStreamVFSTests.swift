@@ -448,6 +448,9 @@ final class CloudStreamVFSTests: XCTestCase {
         XCTAssertEqual(core.capabilities.frameworkName, "KernelCoreLibretro.framework")
         XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .gba), "CoreMGBA.framework")
         XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .ps1), "CorePCSXReARMed.framework")
+        XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .ps1, ps1Engine: .quality), "CoreSwanStation.framework")
+        XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .n64), "CoreMupen64PlusNext.framework")
+        XCTAssertEqual(LibretroCoreAdapter.subCoreFrameworkName(for: .megadrive), "CoreGenesisPlusGX.framework")
         await CoreLifecycleManager.shared.unloadActiveCore()
     }
 

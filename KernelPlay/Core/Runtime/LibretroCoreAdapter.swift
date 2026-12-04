@@ -125,10 +125,11 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             throw EmulatorCoreError.coreNotPrepared
         }
 
-        guard let subCoreBinaryURL = Self.subCoreBinaryURL(for: launchContext.game.console),
+        let ps1Engine = launchContext.configuration.ps1Engine
+        guard let subCoreBinaryURL = Self.subCoreBinaryURL(for: launchContext.game.console, ps1Engine: ps1Engine),
               FileManager.default.fileExists(atPath: subCoreBinaryURL.path) else {
             throw EmulatorCoreError.dynamicFrameworkLoadFailed(
-                framework: Self.subCoreFrameworkName(for: launchContext.game.console),
+                framework: Self.subCoreFrameworkName(for: launchContext.game.console, ps1Engine: ps1Engine),
                 reason: "El framework del sub-núcleo no está embebido en Payload/KernelPlay.app/Frameworks."
             )
         }
@@ -256,6 +257,12 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         self.coreVTableBox = createdBox
         stateLock.unlock()
 
+        // Optimizer/per-game overrides: the host seeded its curated defaults during create and the
+        // ROM is only loaded by start(), so the core reads these values on its first GET_VARIABLE.
+        for (key, value) in launchContext.configuration.coreOptionOverrides.sorted(by: { $0.key < $1.key }) {
+            await setCoreOption(key: key, value: value)
+        }
+
         if !usesDirectMetalSurface {
             renderer.setPaused(false)
         }
@@ -281,7 +288,7 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             stateLock.unlock()
             setState(.failed("Error al iniciar la ROM en el núcleo (código \(startCode))."))
             throw EmulatorCoreError.dynamicFrameworkLoadFailed(
-                framework: Self.subCoreFrameworkName(for: launchContext.game.console),
+                framework: Self.subCoreFrameworkName(for: launchContext.game.console, ps1Engine: ps1Engine),
                 reason: "El núcleo no pudo iniciar la ROM (código \(startCode)). Verifica formato de ROM o archivos del sistema."
             )
         }
@@ -463,6 +470,13 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         inputManager.handleVirtualInput(event)
     }
 
+    /// Frame rate the running core targets (from retro_get_system_av_info), e.g. 60 or 59.94.
+    public var nominalFrameRate: Double {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return nominalFPS
+    }
+
     public func currentFrameTelemetry() -> CoreFrameTelemetry {
         stateLock.lock()
         let box = coreVTableBox
@@ -488,12 +502,16 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
 
     // MARK: - Sub-core Paths & Stream VTable Resolution
 
-    public static func subCoreFrameworkName(for console: ConsoleID) -> String {
+    public static func subCoreFrameworkName(for console: ConsoleID, ps1Engine: PS1CoreEngine = .performance) -> String {
         switch console {
         case .gba:
             return "CoreMGBA.framework"
         case .ps1:
-            return "CorePCSXReARMed.framework"
+            return ps1Engine == .quality ? "CoreSwanStation.framework" : "CorePCSXReARMed.framework"
+        case .n64:
+            return "CoreMupen64PlusNext.framework"
+        case .megadrive:
+            return "CoreGenesisPlusGX.framework"
         case .snes:
             return "CoreSnes9x.framework"
         case .nds:
@@ -506,9 +524,13 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             return "KernelCoreDolphin.framework"
         case .switch:
             return "KernelCoreMeloVertex.framework"
-        default:
-            return "CoreMGBA.framework"
         }
+    }
+
+    /// True when the sub-core framework is embedded in this build.
+    public static func isSubCoreEmbedded(for console: ConsoleID, ps1Engine: PS1CoreEngine = .performance) -> Bool {
+        guard let url = subCoreBinaryURL(for: console, ps1Engine: ps1Engine) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
     }
 
     /// PPSSPP's libretro core resolves its base dir as `<system>/PPSSPP` (compat.ini, flash0
@@ -608,8 +630,8 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         }
     }
 
-    private static func subCoreBinaryURL(for console: ConsoleID) -> URL? {
-        let fwName = subCoreFrameworkName(for: console)
+    private static func subCoreBinaryURL(for console: ConsoleID, ps1Engine: PS1CoreEngine = .performance) -> URL? {
+        let fwName = subCoreFrameworkName(for: console, ps1Engine: ps1Engine)
         let exeName = fwName.replacingOccurrences(of: ".framework", with: "")
         return Bundle.main.privateFrameworksURL?
             .appendingPathComponent(fwName, isDirectory: true)
