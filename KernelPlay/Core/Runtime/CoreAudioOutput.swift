@@ -45,6 +45,7 @@ public final class CoreAudioOutput: @unchecked Sendable {
     public func pushSamples(_ framesPtr: UnsafePointer<Int16>, frameCount: Int) {
         guard frameCount > 0 else { return }
         _ = kp_audio_ring_write(context.ring, framesPtr, frameCount)
+        TVStreamServer.shared.submitAudio(framesPtr, frameCount: frameCount, sampleRate: context.sourceSampleRatePtr.pointee)
     }
 
     public func start() {
@@ -91,6 +92,11 @@ public final class CoreAudioOutput: @unchecked Sendable {
                 sourceRate,
                 renderRate
             )
+            // A browser TV is playing the sound: keep draining the ring but stay silent here.
+            if TVStreamServer.muteLocalAudio {
+                memset(left, 0, Int(frameCount) * MemoryLayout<Float>.size)
+                memset(right, 0, Int(frameCount) * MemoryLayout<Float>.size)
+            }
             return noErr
         }
 

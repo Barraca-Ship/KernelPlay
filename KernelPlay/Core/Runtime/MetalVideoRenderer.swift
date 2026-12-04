@@ -225,6 +225,8 @@ public final class MetalVideoRenderer: @unchecked Sendable {
     private let linearSampler: MTLSamplerState?
 
     private weak var metalLayer: CAMetalLayer?
+    /// Second surface on an AirPlay / HDMI display (TV mode); drawn with the same frame.
+    private weak var externalLayer: CAMetalLayer?
     private var texture: MTLTexture?
     private var textureWidth: Int = 0
     private var textureHeight: Int = 0
@@ -315,6 +317,26 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Attaches (or detaches with nil) the TV surface shown on an external display.
+    public func attachExternal(layer: CAMetalLayer?) {
+        lock.lock()
+        if let layer {
+            if let device {
+                layer.device = device
+            }
+            layer.pixelFormat = .bgra8Unorm
+            layer.framebufferOnly = true
+        }
+        externalLayer = layer
+        lock.unlock()
+        redrawLastFrameIfPaused()
+    }
+
+    private static func usable(_ layer: CAMetalLayer?) -> CAMetalLayer? {
+        guard let layer, layer.drawableSize.width >= 1, layer.drawableSize.height >= 1 else { return nil }
+        return layer
+    }
+
     public func setNearestFilter(_ enabled: Bool) {
         lock.lock()
         useNearestFilter = enabled
@@ -356,12 +378,13 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         guard !isPaused,
               let device,
               let commandQueue,
-              let pipelineState,
-              let metalLayer,
-              metalLayer.drawableSize.width >= 1,
-              metalLayer.drawableSize.height >= 1 else {
+              let pipelineState else {
             return
         }
+        let phoneLayer = Self.usable(metalLayer)
+        let tvLayer = Self.usable(externalLayer)
+        let streamsToBrowser = TVStreamServer.shared.wantsFrame()
+        guard phoneLayer != nil || tvLayer != nil || streamsToBrowser else { return }
 
         ensureTextureLocked(device: device, width: width, height: height)
         guard let texture else { return }
@@ -371,12 +394,18 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         switch pixelFormat {
         case UInt32(KP_PIXEL_FORMAT_XRGB8888):
             texture.replace(region: region, mipmapLevel: 0, withBytes: data, bytesPerRow: pitch)
+            if streamsToBrowser {
+                TVStreamServer.shared.submitFrame(pixels: data, width: width, height: height, bytesPerRow: pitch)
+            }
 
         case UInt32(KP_PIXEL_FORMAT_RGB565):
             convert16BitLocked(src: data, width: width, height: height, pitch: pitch, lut: Self.rgb565LUT)
             scratchBGRA.withUnsafeBytes { rawBuf in
                 if let base = rawBuf.baseAddress {
                     texture.replace(region: region, mipmapLevel: 0, withBytes: base, bytesPerRow: width * 4)
+                    if streamsToBrowser {
+                        TVStreamServer.shared.submitFrame(pixels: base, width: width, height: height, bytesPerRow: width * 4)
+                    }
                 }
             }
 
@@ -385,11 +414,19 @@ public final class MetalVideoRenderer: @unchecked Sendable {
             scratchBGRA.withUnsafeBytes { rawBuf in
                 if let base = rawBuf.baseAddress {
                     texture.replace(region: region, mipmapLevel: 0, withBytes: base, bytesPerRow: width * 4)
+                    if streamsToBrowser {
+                        TVStreamServer.shared.submitFrame(pixels: base, width: width, height: height, bytesPerRow: width * 4)
+                    }
                 }
             }
         }
 
-        drawLocked(texture: texture, layer: metalLayer, commandQueue: commandQueue, pipelineState: pipelineState)
+        if let phoneLayer {
+            drawLocked(texture: texture, layer: phoneLayer, commandQueue: commandQueue, pipelineState: pipelineState)
+        }
+        if let tvLayer {
+            drawLocked(texture: texture, layer: tvLayer, commandQueue: commandQueue, pipelineState: pipelineState)
+        }
     }
 
     public func teardown() {
@@ -399,21 +436,17 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         textureHeight = 0
         scratchBGRA.removeAll(keepingCapacity: false)
         metalLayer = nil
+        externalLayer = nil
         lock.unlock()
     }
 
     private func redrawLastFrameIfPaused() {
         lock.lock()
         defer { lock.unlock() }
-        guard let texture,
-              let metalLayer,
-              let commandQueue,
-              let pipelineState,
-              metalLayer.drawableSize.width >= 1,
-              metalLayer.drawableSize.height >= 1 else {
-            return
+        guard let texture, let commandQueue, let pipelineState else { return }
+        for layer in [Self.usable(metalLayer), Self.usable(externalLayer)].compactMap({ $0 }) {
+            drawLocked(texture: texture, layer: layer, commandQueue: commandQueue, pipelineState: pipelineState)
         }
-        drawLocked(texture: texture, layer: metalLayer, commandQueue: commandQueue, pipelineState: pipelineState)
     }
 
     private func ensureTextureLocked(device: MTLDevice, width: Int, height: Int) {

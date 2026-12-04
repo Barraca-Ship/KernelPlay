@@ -30,6 +30,7 @@ public struct GameSessionView: View {
     @State private var isHeaderReady: Bool = false
     @State private var showPauseOverlay: Bool = false
     @State private var showQuickSettings: Bool = false
+    @State private var showTVSheet: Bool = false
     @State private var hasPhysicalController: Bool = !GCController.controllers().isEmpty
     @State private var forceShowTouchControls: Bool = false
     @State private var ndsHorizontalLayout: Bool = false
@@ -99,6 +100,13 @@ public struct GameSessionView: View {
         }
         .sheet(isPresented: $showQuickSettings) {
             CoreSettingsSheet(game: game)
+        }
+        .sheet(isPresented: $showTVSheet) {
+            TVCastSheet()
+        }
+        .onDisappear {
+            ExternalDisplayManager.shared.activeRenderer = nil
+            TVStreamServer.shared.stop()
         }
         .preferredColorScheme(.dark)
     }
@@ -278,6 +286,10 @@ public struct GameSessionView: View {
                     libretroAdapter.sendInput(event)
                 }
             )
+            .onAppear {
+                // TV mode (AirPlay/HDMI): mirror this renderer on the external display.
+                ExternalDisplayManager.shared.activeRenderer = libretroAdapter.usesDirectMetalSurface ? nil : libretroAdapter.renderer
+            }
         } else {
             ZStack {
                 LinearGradient(
@@ -530,6 +542,11 @@ public struct GameSessionView: View {
 
                     KernelGlassPillButton(title: "Ajustes de núcleo y caché", systemImage: "slider.horizontal.3") {
                         showQuickSettings = true
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    KernelGlassPillButton(title: "Ver en la TV", systemImage: "tv") {
+                        showTVSheet = true
                     }
                     .frame(maxWidth: .infinity)
 
@@ -873,6 +890,8 @@ public struct GameSessionView: View {
     }
 
     private func shutdownAndPurgeSession() async {
+        ExternalDisplayManager.shared.activeRenderer = nil
+        TVStreamServer.shared.stop()
         telemetryTask?.cancel()
         telemetryTask = nil
         endPlaytimeTracking()
