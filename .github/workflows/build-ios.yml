@@ -62,8 +62,9 @@ jobs:
           go-version: '1.26'
           cache-dependency-path: Modules/TelegramMTProtoBridge/go.mod
 
-      - name: Cache KernelTelegramBridge (xcframework)
-        uses: actions/cache@v4
+      - name: Restore cached KernelTelegramBridge (xcframework)
+        id: tg-cache
+        uses: actions/cache/restore@v4
         with:
           path: build/Telegram
           key: ios-arm64-v1-KernelTelegramBridge-${{ hashFiles('Modules/TelegramMTProtoBridge/**', 'scripts/build_telegram_bridge_ios.sh') }}
@@ -73,6 +74,14 @@ jobs:
           chmod +x scripts/build_telegram_bridge_ios.sh
           (cd Modules/TelegramMTProtoBridge && go mod tidy && go test -v ./...)
           bash scripts/build_telegram_bridge_ios.sh build/Telegram
+
+      - name: Save cache KernelTelegramBridge (xcframework)
+        # Saved right after a successful build so later failing steps do not discard it.
+        if: steps.tg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/Telegram
+          key: ${{ steps.tg-cache.outputs.cache-primary-key }}
 
       - name: Generate Xcode Project
         run: xcodegen generate
@@ -115,8 +124,9 @@ jobs:
       - name: Fetch MoltenVK v1.4.2 (official Khronos release)
         run: bash scripts/fetch_moltenvk.sh build/MoltenVK
 
-      - name: Cache KernelCorePPSSPP (arm64)
-        uses: actions/cache@v4
+      - name: Restore cached KernelCorePPSSPP (arm64)
+        id: ppsspp-cache
+        uses: actions/cache/restore@v4
         with:
           path: build/Cores/iphoneos/KernelCorePPSSPP.framework
           key: ios-arm64-v1-KernelCorePPSSPP-fa50bb197606-${{ hashFiles('scripts/build_ppsspp_ios.sh', 'scripts/ppsspp_patch/**', 'Modules/CloudStreamVFS/include/cloud_stream_vfs.h', 'Modules/CoreAdapters/Cpp/CloudStreamReader.hpp') }}
@@ -124,8 +134,17 @@ jobs:
       - name: Build & Verify KernelCorePPSSPP (PPSSPP v1.20.4 libretro, Vulkan/MoltenVK)
         run: bash scripts/build_ppsspp_ios.sh build/Cores/iphoneos build/CoreSources
 
-      - name: Cache KernelCoreAzahar (arm64)
-        uses: actions/cache@v4
+      - name: Save cache KernelCorePPSSPP (arm64)
+        # Saved right after a successful build so later failing steps do not discard it.
+        if: steps.ppsspp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/Cores/iphoneos/KernelCorePPSSPP.framework
+          key: ${{ steps.ppsspp-cache.outputs.cache-primary-key }}
+
+      - name: Restore cached KernelCoreAzahar (arm64)
+        id: azahar-cache
+        uses: actions/cache/restore@v4
         with:
           path: build/Cores/iphoneos/KernelCoreAzahar.framework
           key: ios-arm64-v1-KernelCoreAzahar-b354888d38e9-${{ hashFiles('scripts/build_azahar_ios.sh') }}
@@ -133,8 +152,17 @@ jobs:
       - name: Build & Verify KernelCoreAzahar (Azahar 2127.1 libretro, Vulkan/MoltenVK)
         run: bash scripts/build_azahar_ios.sh build/Cores/iphoneos build/CoreSources
 
-      - name: Cache KernelCoreDolphin (arm64)
-        uses: actions/cache@v4
+      - name: Save cache KernelCoreAzahar (arm64)
+        # Saved right after a successful build so later failing steps do not discard it.
+        if: steps.azahar-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/Cores/iphoneos/KernelCoreAzahar.framework
+          key: ${{ steps.azahar-cache.outputs.cache-primary-key }}
+
+      - name: Restore cached KernelCoreDolphin (arm64)
+        id: dolphin-cache
+        uses: actions/cache/restore@v4
         with:
           path: build/Cores/iphoneos/KernelCoreDolphin.framework
           key: ios-arm64-v1-KernelCoreDolphin-7cac54161659-${{ hashFiles('scripts/build_dolphin_ios.sh', 'Modules/Cores/KernelCoreDolphin/**', 'Modules/CloudStreamVFS/include/cloud_stream_vfs.h', 'Modules/CoreAdapters/include/kernel_core_abi.h', 'Modules/CoreAdapters/Cpp/CloudStreamReader.hpp') }}
@@ -142,9 +170,17 @@ jobs:
       - name: Build & Verify KernelCoreDolphin (OatmealDome/dolphin-ios, CloudBlobReader + Vulkan)
         run: bash scripts/build_dolphin_ios.sh build/Cores/iphoneos build/CoreSources
 
-      - name: Cache KernelCoreMeloVertex (arm64, NativeAOT)
+      - name: Save cache KernelCoreDolphin (arm64)
+        # Saved right after a successful build so later failing steps do not discard it.
+        if: steps.dolphin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/Cores/iphoneos/KernelCoreDolphin.framework
+          key: ${{ steps.dolphin-cache.outputs.cache-primary-key }}
+
+      - name: Restore cached KernelCoreMeloVertex (arm64, NativeAOT)
         id: melo-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             build/Cores/iphoneos/KernelCoreMeloVertex.framework
@@ -161,6 +197,18 @@ jobs:
 
       - name: Build & Verify KernelCoreMeloVertex (VertexSelection/MeloVertex, CloudCircularStorage + MoltenVK)
         run: bash scripts/build_melovertex_ios.sh build/Cores/iphoneos build/CoreSources
+
+      - name: Save cache KernelCoreMeloVertex (arm64, NativeAOT)
+        # Saved right after a successful build so later failing steps do not discard it.
+        if: steps.melo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/Cores/iphoneos/KernelCoreMeloVertex.framework
+            build/Cores/iphoneos/MeloVertexRyujinx.framework
+            build/Cores/iphoneos/SDL2.framework
+            build/Cores/iphoneos/BreakpointJIT.framework
+          key: ${{ steps.melo-cache.outputs.cache-primary-key }}
 
       - name: Select Available iPhone Simulator
         id: sim
