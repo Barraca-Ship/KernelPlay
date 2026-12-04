@@ -56,6 +56,9 @@ public actor NativeCloudStreamVFS: StreamVFSProtocol {
         if !usesCustomTransportFactory && url.scheme?.lowercased() == "tgdirect" {
             return TelegramDirectTransport()
         }
+        if !usesCustomTransportFactory && url.isFileURL {
+            return LocalFileRangeTransport()
+        }
         return transportFactory(auth, profile, retries)
     }
 

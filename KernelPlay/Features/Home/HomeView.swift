@@ -7,6 +7,7 @@ public struct HomeView: View {
     @Environment(PlayHistoryStore.self) private var history
 
     @State private var showSettingsSheet = false
+    @State private var showAddGamesSheet = false
 
     public init() {}
 
@@ -127,6 +128,11 @@ public struct HomeView: View {
                     SettingsView()
                 }
             }
+            .sheet(isPresented: $showAddGamesSheet) {
+                NavigationStack {
+                    AddGamesView(showsCloseButton: true)
+                }
+            }
         }
     }
 
@@ -144,6 +150,10 @@ public struct HomeView: View {
             }
 
             Spacer()
+
+            KernelGlassCircleButton(systemImage: "plus", size: 38) {
+                showAddGamesSheet = true
+            }
 
             KernelGlassCircleButton(systemImage: "gearshape.fill", size: 38) {
                 showSettingsSheet = true
@@ -301,12 +311,12 @@ public struct HomeView: View {
             Text("Tu biblioteca está vacía")
                 .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(KernelTheme.primaryText)
-            Text("Añade una fuente (Telegram, TelDrive o un manifiesto) en Ajustes para ver aquí tus juegos.")
+            Text("Añade juegos desde Archivos, tu ordenador por Wi-Fi, Google Drive, Dropbox, un NAS o Telegram.")
                 .font(.system(size: 14))
                 .foregroundStyle(KernelTheme.secondaryText)
                 .multilineTextAlignment(.center)
-            KernelPrimaryPillButton(title: "Abrir Ajustes", systemImage: "gearshape.fill") {
-                showSettingsSheet = true
+            KernelPrimaryPillButton(title: "Añadir juegos", systemImage: "plus") {
+                showAddGamesSheet = true
             }
             .frame(maxWidth: 260)
         }

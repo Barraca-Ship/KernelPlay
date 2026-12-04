@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// Settings hub: a device card on top and grouped, colored rows that each open one simple page.
 public struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettingsStore.self) private var settings
@@ -8,239 +9,198 @@ public struct SettingsView: View {
     @Environment(SystemFilesManager.self) private var systemFilesManager
     @Environment(RetroAchievementsAccount.self) private var retroAchievements
 
-    @State private var showAddSourceSheet = false
-    @State private var showAddTeldriveSheet = false
-    @State private var showTelegramDirectSheet = false
-    @State private var steamGridKey: String = SourceCredentialStore.loadSteamGridDBKey() ?? ""
-    @State private var steamGridSavedBanner = false
-    @State private var currentCacheBytes: Int64 = StorageLayout.currentStreamCacheBytes()
+    private let library = LocalLibrary.shared
 
     public init() {}
 
     public var body: some View {
-        @Bindable var settings = settings
-
         List {
-            Section("Logros") {
+            Section {
+                deviceCard
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+
+            Section {
+                NavigationLink {
+                    AddGamesView()
+                } label: {
+                    SettingsRow(
+                        title: "Añadir juegos",
+                        subtitle: "Archivos, Wi-Fi, enlace, Google Drive, Dropbox, NAS…",
+                        systemImage: "plus",
+                        color: KernelTheme.readyGreen
+                    )
+                }
+                NavigationLink {
+                    CatalogSourcesView()
+                } label: {
+                    SettingsRow(
+                        title: "Fuentes en streaming",
+                        subtitle: "Telegram, Teldrive y catálogos JSON",
+                        systemImage: "dot.radiowaves.left.and.right",
+                        color: Color(red: 0.16, green: 0.6, blue: 0.9),
+                        value: catalogService.sources.isEmpty ? nil : "\(catalogService.sources.count)"
+                    )
+                }
+            } header: {
+                Text("Tus juegos")
+            }
+
+            Section {
+                NavigationLink {
+                    PerformanceSettingsPage()
+                } label: {
+                    SettingsRow(
+                        title: "Rendimiento",
+                        subtitle: settings.autoOptimizeEnabled ? "Automático: la app elige la mejor calidad" : "Manual",
+                        systemImage: "bolt.fill",
+                        color: .purple
+                    )
+                }
+                NavigationLink {
+                    DisplayControlsSettingsPage()
+                } label: {
+                    SettingsRow(title: "Imagen y controles", subtitle: "Filtro de píxeles y mandos", systemImage: "gamecontroller.fill", color: .blue)
+                }
+                NavigationLink {
+                    SavesSettingsPage()
+                } label: {
+                    SettingsRow(
+                        title: "Partidas guardadas",
+                        subtitle: settings.iCloudSaveSyncEnabled ? "Copia en iCloud activada" : "Solo en este iPhone",
+                        systemImage: "icloud.fill",
+                        color: .cyan
+                    )
+                }
                 NavigationLink {
                     RetroAchievementsAccountView()
                 } label: {
-                    LabeledContent("RetroAchievements", value: retroAchievements.profile?.username ?? "Sin vincular")
+                    SettingsRow(
+                        title: "Logros",
+                        subtitle: "RetroAchievements",
+                        systemImage: "trophy.fill",
+                        color: .yellow,
+                        value: retroAchievements.profile?.username ?? "Sin vincular"
+                    )
                 }
+            } header: {
+                Text("Jugar")
             }
 
-            Section("Caché circular LRU (CloudStreamVFS)") {
-                Picker("Tope máximo en disco", selection: $settings.circularCacheLimit) {
-                    ForEach(VFSCacheLimitOption.allCases) { option in
-                        Text(option.displayTitle).tag(option)
-                    }
-                }
-
-                Picker("Tamaño de bloque por defecto", selection: $settings.defaultBlockSize) {
-                    ForEach(VFSBlockSizeOption.allCases) { option in
-                        Text(option.displayTitle).tag(option)
-                    }
-                }
-
-                LabeledContent("ROMs en reposo (Library/Caches)", value: ByteCountFormatter.string(fromByteCount: currentCacheBytes, countStyle: .file))
-
-                Button("Purgar caché residual ahora", role: .destructive) {
-                    StorageLayout.purgeAllResidualStreamCaches()
-                    currentCacheBytes = StorageLayout.currentStreamCacheBytes()
-                }
-            }
-
-            Section("Archivos del sistema (Legal)") {
+            Section {
                 NavigationLink {
                     SystemFilesView()
                 } label: {
-                    HStack {
-                        Label("Importar Keys, Firmware y BIOS", systemImage: "key.fill")
-                        Spacer()
-                        Text("\(systemFilesManager.importedRecords.count) cargados")
-                            .font(.system(size: 13))
-                            .foregroundStyle(KernelTheme.secondaryText)
-                    }
+                    SettingsRow(
+                        title: "BIOS y firmware",
+                        subtitle: "Necesarios para algunas consolas",
+                        systemImage: "cpu.fill",
+                        color: .orange,
+                        value: "\(systemFilesManager.importedRecords.count)"
+                    )
                 }
-            }
-
-            Section("Fuentes de catálogo (Teldrive y JSON)") {
-                if catalogService.sources.isEmpty {
-                    Text("Usando catálogo local de muestra. Conecta tu instancia de Teldrive (Telegram) o una fuente JSON sin descargar ROMs completas.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(KernelTheme.secondaryText)
-                } else {
-                    ForEach(catalogService.sources) { source in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Toggle(isOn: Binding(
-                                get: { source.isEnabled },
-                                set: { catalogService.setSourceEnabled(id: source.id, isEnabled: $0) }
-                            )) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(source.name)
-                                            .font(.system(size: 15, weight: .semibold))
-                                        Text(source.sourceKind == .teldrive ? "TELDRIVE" : source.authType.rawValue.uppercased())
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(source.sourceKind == .teldrive ? .black : KernelTheme.secondaryText)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(source.sourceKind == .teldrive ? KernelTheme.readyGreen : Color.white.opacity(0.08)))
-                                    }
-                                    Text(source.sourceKind == .teldrive
-                                         ? "\(source.manifestURL.absoluteString) (\(source.rootPath))"
-                                         : source.manifestURL.absoluteString)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(KernelTheme.secondaryText)
-                                        .lineLimit(1)
-                                    if source.lastGameCount > 0 || source.lastFoldersScanned > 0 {
-                                        Text("\(source.lastGameCount) títulos · \(source.lastFoldersScanned) carpeta(s)")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(KernelTheme.readyGreen)
-                                    }
-                                }
-                            }
-                            if source.lastRejectedFormatCount > 0 {
-                                Text("\(source.lastRejectedFormatCount) archivo(s) ignorados por formato sólido (.zip/.rar/.7z/.nsz).")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(KernelTheme.warningAmber)
-                            }
-                        }
-                    }
-                    .onDelete { offsets in
-                        for index in offsets {
-                            catalogService.removeSource(catalogService.sources[index])
-                        }
-                    }
-                }
-
-                if let syncError = catalogService.lastSyncError {
-                    Text(syncError)
-                        .font(.system(size: 12))
-                        .foregroundStyle(KernelTheme.alertRed)
-                }
-
-                Button {
-                    showTelegramDirectSheet = true
+                NavigationLink {
+                    StorageSettingsPage()
                 } label: {
-                    Label("Conectar Telegram Directo (Sin servidor)", systemImage: "bolt.shield.fill")
+                    SettingsRow(
+                        title: "Almacenamiento",
+                        subtitle: "Espacio usado y caché",
+                        systemImage: "internaldrive.fill",
+                        color: .gray,
+                        value: LocalLibrary.format(library.totalBytes + StorageLayout.currentStreamCacheBytes())
+                    )
                 }
-
-                Button {
-                    showAddTeldriveSheet = true
+                NavigationLink {
+                    ArtworkSettingsPage()
                 } label: {
-                    Label("Conectar Teldrive (Telegram)", systemImage: "paperplane.fill")
+                    SettingsRow(title: "Carátulas", subtitle: "Portadas automáticas", systemImage: "photo.fill", color: .pink)
                 }
+            } header: {
+                Text("Sistema")
+            }
 
-                Button {
-                    showAddSourceSheet = true
+            Section {
+                NavigationLink {
+                    AdvancedSettingsPage()
                 } label: {
-                    Label("Añadir manifiesto JSON (LAN / HTTPS)", systemImage: "plus.circle.fill")
+                    SettingsRow(title: "Avanzado", subtitle: "Diagnóstico, JIT y ajustes técnicos", systemImage: "wrench.and.screwdriver.fill", color: Color(white: 0.35))
                 }
-
-                if !catalogService.sources.isEmpty {
-                    Button {
-                        Task { await catalogService.syncRemoteSources() }
-                    } label: {
-                        HStack {
-                            Label("Recargar catálogos ahora", systemImage: "arrow.triangle.2.circlepath")
-                            if catalogService.isSyncing {
-                                Spacer()
-                                ProgressView()
-                            }
-                        }
-                    }
-                }
-            }
-
-            Section("Carátulas automáticas estilo Kernel") {
-                LabeledContent("Nivel 2 (Sin API Key)", value: "Libretro Thumbnails (Activo)")
-
-                SecureField("SteamGridDB API Key (Nivel 1 opcional)", text: $steamGridKey)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-
-                HStack {
-                    Button("Guardar API Key en Keychain") {
-                        SourceCredentialStore.saveSteamGridDBKey(steamGridKey)
-                        steamGridSavedBanner = true
-                    }
-                    Spacer()
-                    if steamGridSavedBanner {
-                        Text("Guardada")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(KernelTheme.readyGreen)
-                    }
-                }
-
-                Button("Limpiar caché de carátulas en RAM") {
-                    ArtworkImageLoader.shared.purgeMemoryCache()
-                }
-            }
-
-            Section("Validación del catálogo actual") {
-                LabeledContent("Juegos listos para streaming", value: "\(catalogService.validationSummary.streamableGames) / \(catalogService.validationSummary.totalGames)")
-                if !catalogService.validationSummary.rejectedGames.isEmpty {
-                    ForEach(catalogService.validationSummary.rejectedGames, id: \.gameID) { rejected in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(rejected.title)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(KernelTheme.warningAmber)
-                            Text(rejected.message)
-                                .font(.system(size: 12))
-                                .foregroundStyle(KernelTheme.secondaryText)
-                        }
-                    }
-                }
-            }
-
-            Section("Diagnóstico iOS, JIT y Jetsam") {
-                LabeledContent("Estado JIT (csops)") {
-                    Text(jitDetector.isJITEnabled ? "Activo (CS_DEBUGGED)" : "Inactivo")
-                        .foregroundStyle(jitDetector.isJITEnabled ? KernelTheme.readyGreen : KernelTheme.warningAmber)
-                }
-                LabeledContent("CS_OPS_STATUS", value: jitDetector.csopsFlagsHex)
-                LabeledContent("RAM física dispositivo", value: String(format: "%.1f GB", jitDetector.memoryProfile.physicalMemoryGB))
-                LabeledContent("Techo efectivo Jetsam", value: String(format: "~%.1f GB", jitDetector.memoryProfile.effectiveJetsamLimitGB))
-                LabeledContent("Perfil Switch", value: jitDetector.memoryProfile.is6GBJetsamProfile ? "Modo 6 GB (búfer 12 MB · 4 MB/bloque)" : "Modo 8 GB")
-                Button("Actualizar diagnóstico") {
-                    jitDetector.refresh()
-                    currentCacheBytes = StorageLayout.currentStreamCacheBytes()
-                }
-            }
-
-            Section("Persistencia de partidas y shaders") {
-                Toggle("Conservar caché de shaders", isOn: $settings.persistShaderCache)
-                Toggle("Sincronizar partidas con iCloud", isOn: $settings.iCloudSaveSyncEnabled)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Color(red: 0.05, green: 0.05, blue: 0.06))
-        .navigationTitle("Ajustes")
-        .navigationBarTitleDisplayMode(.inline)
+        .kernelSettingsPage("Ajustes")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Cerrar") { dismiss() }
             }
         }
-        .sheet(isPresented: $showTelegramDirectSheet) {
-            AddTelegramDirectSheet()
+        .onAppear { jitDetector.refresh() }
+    }
+
+    private var deviceCard: some View {
+        let device = DeviceProfile.current
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                SettingsIcon(systemImage: "iphone.gen3", color: .purple, size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Tu \(UIDevice.current.model)")
+                        .font(.system(size: 17, weight: .semibold))
+                    Text("Potencia: \(device.tier.label) · \(String(format: "%.0f GB RAM", device.memoryGB.rounded()))")
+                        .font(.system(size: 13))
+                        .foregroundStyle(KernelTheme.secondaryText)
+                }
+            }
+            HStack(spacing: 10) {
+                statusPill(
+                    title: jitDetector.isJITEnabled ? "JIT activo" : "Sin JIT",
+                    systemImage: jitDetector.isJITEnabled ? "bolt.fill" : "bolt.slash.fill",
+                    color: jitDetector.isJITEnabled ? KernelTheme.readyGreen : KernelTheme.warningAmber
+                )
+                statusPill(
+                    title: "\(catalogService.games.count) juegos",
+                    systemImage: "gamecontroller.fill",
+                    color: .blue
+                )
+                statusPill(
+                    title: settings.autoOptimizeEnabled ? "IA activa" : "Manual",
+                    systemImage: "sparkles",
+                    color: .purple
+                )
+            }
+            if !jitDetector.isJITEnabled {
+                Text("Sin JIT, Switch, Wii, GameCube y 3DS pueden ir lentos o no arrancar. El resto de consolas funcionan perfectamente.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(KernelTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .sheet(isPresented: $showAddTeldriveSheet) {
-            AddTeldriveSourceSheet()
-        }
-        .sheet(isPresented: $showAddSourceSheet) {
-            AddCatalogSourceSheet()
-        }
-        .onAppear {
-            jitDetector.refresh()
-            currentCacheBytes = StorageLayout.currentStreamCacheBytes()
-        }
-        .preferredColorScheme(.dark)
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [Color.purple.opacity(0.28), Color.blue.opacity(0.12)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08))
+        )
+    }
+
+    private func statusPill(title: String, systemImage: String, color: Color) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(color.opacity(0.15)))
+            .lineLimit(1)
     }
 }
 
-private struct AddTeldriveSourceSheet: View {
+struct AddTeldriveSourceSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(CatalogService.self) private var catalogService
 
@@ -385,7 +345,7 @@ private struct AddTeldriveSourceSheet: View {
     }
 }
 
-private struct AddCatalogSourceSheet: View {
+struct AddCatalogSourceSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(CatalogService.self) private var catalogService
 

@@ -13,6 +13,7 @@ struct KernelPlayApp: App {
     @State private var playHistoryStore = PlayHistoryStore.shared
     @State private var milestoneEngine = MilestoneEngine.shared
     @State private var retroAchievements = RetroAchievementsAccount.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         StorageLayout.ensurePersistentDirectoriesExist()
@@ -34,6 +35,17 @@ struct KernelPlayApp: App {
                 .environment(milestoneEngine)
                 .environment(retroAchievements)
                 .task { await retroAchievements.refresh() }
+                // "Open in…", AirDrop and Files share sheet hand ROMs/zips to the app.
+                .onOpenURL { url in
+                    guard url.isFileURL else { return }
+                    Task { await LocalLibrary.shared.importFiles([url]) }
+                }
+                // Picks up games copied via Finder/iTunes or the Files app while we were away.
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    if phase == .active {
+                        Task { await LocalLibrary.shared.rescan() }
+                    }
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
                     playHistoryStore.endSession()
                     _ = StorageLayout.purgeAllResidualStreamCaches()

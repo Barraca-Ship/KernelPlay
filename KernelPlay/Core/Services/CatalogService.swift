@@ -98,6 +98,9 @@ public final class CatalogService {
     public private(set) var validationSummary: CatalogValidationSummary = .inspect([])
     public private(set) var isSyncing: Bool = false
     public private(set) var lastSyncError: String?
+    /// Games from the user's remote sources; `games` adds the on-device library on top.
+    private var remoteGames: [Game] = []
+    private var localGames: [Game] = []
     private var gameCredentials: [String: StreamAuthCredential] = [:]
     private var gameSourceProfiles: [String: StreamSourceProfile] = [:]
 
@@ -109,6 +112,7 @@ public final class CatalogService {
         self.sourcesURL = StorageLayout.appDataDirectory.appendingPathComponent("catalog_sources.json")
         self.catalogCacheGamesURL = StorageLayout.catalogCacheDirectory.appendingPathComponent("catalog_games.json")
         loadPersistedState()
+        localGames = LocalLibrary.shared.games
         loadInitialCatalog()
         if sources.contains(where: \.isEnabled) {
             Task { await syncRemoteSources() }
@@ -151,13 +155,13 @@ public final class CatalogService {
            let cachedData = try? Data(contentsOf: catalogCacheGamesURL),
            let cachedGames = try? JSONDecoder().decode([Game].self, from: cachedData),
            !cachedGames.isEmpty {
-            self.games = cachedGames
-            self.validationSummary = CatalogValidationSummary.inspect(cachedGames)
+            remoteGames = cachedGames
+            publishMergedGames()
             return
         }
 
-        self.games = []
-        self.validationSummary = CatalogValidationSummary.inspect([])
+        remoteGames = []
+        publishMergedGames()
     }
 
     public func addRemoteSource(name: String, manifestURL: URL, authType: SourceAuthType, secret: String?) async {
@@ -368,10 +372,22 @@ public final class CatalogService {
             )
             gameCredentials = newCredentials
             gameSourceProfiles = newProfiles
-            games = resolved
-            validationSummary = CatalogValidationSummary.inspect(resolved)
+            remoteGames = resolved
+            publishMergedGames()
             persistCatalogCache(resolved)
         }
+    }
+
+    /// Called by `LocalLibrary` whenever imported games change.
+    public func setLocalGames(_ games: [Game]) {
+        localGames = games
+        publishMergedGames()
+    }
+
+    private func publishMergedGames() {
+        let remoteIDs = Set(remoteGames.map(\.id))
+        games = remoteGames + localGames.filter { !remoteIDs.contains($0.id) }
+        validationSummary = CatalogValidationSummary.inspect(games)
     }
 
     private func persistCatalogCache(_ games: [Game]) {
