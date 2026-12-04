@@ -263,6 +263,9 @@ else
     MDS_BUILD="$WORK_DIR/melonds-ds-build-ios"
     rm -rf "$MDS_BUILD"
     clone_pinned "$MELONDS_REPO" "$MELONDS_SHA" "$MDS_SRC"
+    # WORK_DIR is relative and cmake runs from inside the source tree: resolve it first.
+    mkdir -p "$MDS_BUILD"
+    MDS_BUILD="$(cd "$MDS_BUILD" && pwd)"
 
     # Same arguments as upstream's libretro iOS CI job (FetchContent pulls melonDS itself).
     (
@@ -306,6 +309,9 @@ else
     echo "=== Building CoreMupen64PlusNext.framework ($MUPEN_SHA) ==="
     MUPEN_SRC="$WORK_DIR/mupen64plus-next"
     clone_pinned "$MUPEN_REPO" "$MUPEN_SHA" "$MUPEN_SRC"
+    # Bundled libpng treats TARGET_OS_MAC (set on every Apple SDK) as classic Mac OS and
+    # includes <fp.h>, which no longer exists. Use <math.h> like any other platform.
+    sed -i '' 's/ || defined(TARGET_OS_MAC)//' "$MUPEN_SRC/custom/dependencies/libpng/pngpriv.h"
 
     # platform=ios-arm64 enables ParaLLEl-RDP/RSP + LLE and disables the CPU dynarec (no JIT).
     make -C "$MUPEN_SRC"         platform=ios-arm64         IOSSDK="$IOSSDK"         -j"$CPU_COUNT"
