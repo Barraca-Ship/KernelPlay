@@ -31,21 +31,42 @@ public final class ControllerConnectionMonitor {
         }
     }
 
+    /// Display names of connected controllers by player slot (nil = free slot).
+    public private(set) var playerNames: [String?] = []
+
     public func refreshConnectionState() {
-        hasPhysicalController = !GCController.controllers().isEmpty
+        let controllers = GCController.controllers()
+        hasPhysicalController = !controllers.isEmpty
+        let slots = ControllerInputManager.playerSlots(controllers)
+        let indices: [GCControllerPlayerIndex] = [.index1, .index2, .index3, .index4]
+        for (slot, controller) in slots.enumerated() {
+            guard let controller, slot < indices.count else { continue }
+            if controller.playerIndex != indices[slot] {
+                controller.playerIndex = indices[slot]
+            }
+        }
+        playerNames = slots.map { $0.map { $0.vendorName ?? "Mando" } }
     }
 }
 
 public final class ControllerInputManager: @unchecked Sendable {
+    /// Local multiplayer: one physical controller per player port (1-4). The on-screen
+    /// touch controls always drive player 1.
+    public static let maxPlayers = 4
+
+    private struct PadState {
+        var pressedMask: UInt32 = 0
+        var leftX: Int16 = 0
+        var leftY: Int16 = 0
+        var rightX: Int16 = 0
+        var rightY: Int16 = 0
+    }
+
     private let lock = NSLock()
     private var virtualPressedMask: UInt32 = 0
-    private var physicalPressedMask: UInt32 = 0
     private var virtualLeftX: Int16 = 0
     private var virtualLeftY: Int16 = 0
-    private var physicalLeftX: Int16 = 0
-    private var physicalLeftY: Int16 = 0
-    private var physicalRightX: Int16 = 0
-    private var physicalRightY: Int16 = 0
+    private var physicalPads = [PadState](repeating: PadState(), count: ControllerInputManager.maxPlayers)
     private var pointerPressed: Bool = false
     private var pointerX: Int16 = 0
     private var pointerY: Int16 = 0
@@ -97,68 +118,93 @@ public final class ControllerInputManager: @unchecked Sendable {
         }
     }
 
-    public func pollPhysicalControllers() {
-        var mask: UInt32 = 0
-        var lx: Int16 = 0
-        var ly: Int16 = 0
-        var rx: Int16 = 0
-        var ry: Int16 = 0
-
-        if let pad = GCController.controllers().first(where: { $0.extendedGamepad != nil })?.extendedGamepad {
-            // Positional RetroPad mapping: South->B(Cross), East->A(Circle), West->Y(Square), North->X(Triangle)
-            if pad.buttonA.isPressed { mask |= Self.retroBitB }
-            if pad.buttonB.isPressed { mask |= Self.retroBitA }
-            if pad.buttonX.isPressed { mask |= Self.retroBitY }
-            if pad.buttonY.isPressed { mask |= Self.retroBitX }
-
-            if pad.leftShoulder.isPressed { mask |= Self.retroBitL1 }
-            if pad.rightShoulder.isPressed { mask |= Self.retroBitR1 }
-            if pad.leftTrigger.value > 0.25 { mask |= Self.retroBitL2 }
-            if pad.rightTrigger.value > 0.25 { mask |= Self.retroBitR2 }
-            if pad.leftThumbstickButton?.isPressed == true { mask |= Self.retroBitL3 }
-            if pad.rightThumbstickButton?.isPressed == true { mask |= Self.retroBitR3 }
-
-            if pad.buttonMenu.isPressed { mask |= Self.retroBitStart }
-            if pad.buttonOptions?.isPressed == true { mask |= Self.retroBitSelect }
-
-            if pad.dpad.up.isPressed || pad.leftThumbstick.yAxis.value > 0.35 { mask |= Self.retroBitUp }
-            if pad.dpad.down.isPressed || pad.leftThumbstick.yAxis.value < -0.35 { mask |= Self.retroBitDown }
-            if pad.dpad.left.isPressed || pad.leftThumbstick.xAxis.value < -0.35 { mask |= Self.retroBitLeft }
-            if pad.dpad.right.isPressed || pad.leftThumbstick.xAxis.value > 0.35 { mask |= Self.retroBitRight }
-
-            lx = Self.clampAnalog(pad.leftThumbstick.xAxis.value)
-            ly = Self.clampAnalog(-pad.leftThumbstick.yAxis.value)
-            rx = Self.clampAnalog(pad.rightThumbstick.xAxis.value)
-            ry = Self.clampAnalog(-pad.rightThumbstick.yAxis.value)
-        } else if let micro = GCController.controllers().first(where: { $0.microGamepad != nil })?.microGamepad {
-            if micro.buttonA.isPressed { mask |= Self.retroBitB }
-            if micro.buttonX.isPressed { mask |= Self.retroBitA }
-            if micro.buttonMenu.isPressed { mask |= Self.retroBitStart }
-            if micro.dpad.up.isPressed { mask |= Self.retroBitUp }
-            if micro.dpad.down.isPressed { mask |= Self.retroBitDown }
-            if micro.dpad.left.isPressed { mask |= Self.retroBitLeft }
-            if micro.dpad.right.isPressed { mask |= Self.retroBitRight }
+    /// Orders connected controllers into player slots: an explicit `playerIndex`
+    /// (set by `ControllerConnectionMonitor`) wins, otherwise connection order.
+    public static func playerSlots(_ controllers: [GCController]) -> [GCController?] {
+        var slots = [GCController?](repeating: nil, count: maxPlayers)
+        var unassigned: [GCController] = []
+        for controller in controllers where controller.extendedGamepad != nil || controller.microGamepad != nil {
+            let raw = controller.playerIndex.rawValue
+            if raw >= 0, raw < maxPlayers, slots[raw] == nil {
+                slots[raw] = controller
+            } else {
+                unassigned.append(controller)
+            }
         }
+        for controller in unassigned {
+            guard let free = slots.firstIndex(where: { $0 == nil }) else { break }
+            slots[free] = controller
+        }
+        return slots
+    }
 
+    public func pollPhysicalControllers() {
+        let slots = Self.playerSlots(GCController.controllers())
+        var pads = [PadState](repeating: PadState(), count: Self.maxPlayers)
+        for (port, controller) in slots.enumerated() {
+            guard let controller else { continue }
+            pads[port] = Self.readPad(controller)
+        }
         lock.lock()
-        physicalPressedMask = mask
-        physicalLeftX = lx
-        physicalLeftY = ly
-        physicalRightX = rx
-        physicalRightY = ry
+        physicalPads = pads
         lock.unlock()
     }
 
+    private static func readPad(_ controller: GCController) -> PadState {
+        var state = PadState()
+        var mask: UInt32 = 0
+        if let pad = controller.extendedGamepad {
+            // Positional RetroPad mapping: South->B(Cross), East->A(Circle), West->Y(Square), North->X(Triangle)
+            if pad.buttonA.isPressed { mask |= retroBitB }
+            if pad.buttonB.isPressed { mask |= retroBitA }
+            if pad.buttonX.isPressed { mask |= retroBitY }
+            if pad.buttonY.isPressed { mask |= retroBitX }
+
+            if pad.leftShoulder.isPressed { mask |= retroBitL1 }
+            if pad.rightShoulder.isPressed { mask |= retroBitR1 }
+            if pad.leftTrigger.value > 0.25 { mask |= retroBitL2 }
+            if pad.rightTrigger.value > 0.25 { mask |= retroBitR2 }
+            if pad.leftThumbstickButton?.isPressed == true { mask |= retroBitL3 }
+            if pad.rightThumbstickButton?.isPressed == true { mask |= retroBitR3 }
+
+            if pad.buttonMenu.isPressed { mask |= retroBitStart }
+            if pad.buttonOptions?.isPressed == true { mask |= retroBitSelect }
+
+            if pad.dpad.up.isPressed || pad.leftThumbstick.yAxis.value > 0.35 { mask |= retroBitUp }
+            if pad.dpad.down.isPressed || pad.leftThumbstick.yAxis.value < -0.35 { mask |= retroBitDown }
+            if pad.dpad.left.isPressed || pad.leftThumbstick.xAxis.value < -0.35 { mask |= retroBitLeft }
+            if pad.dpad.right.isPressed || pad.leftThumbstick.xAxis.value > 0.35 { mask |= retroBitRight }
+
+            state.leftX = clampAnalog(pad.leftThumbstick.xAxis.value)
+            state.leftY = clampAnalog(-pad.leftThumbstick.yAxis.value)
+            state.rightX = clampAnalog(pad.rightThumbstick.xAxis.value)
+            state.rightY = clampAnalog(-pad.rightThumbstick.yAxis.value)
+        } else if let micro = controller.microGamepad {
+            if micro.buttonA.isPressed { mask |= retroBitB }
+            if micro.buttonX.isPressed { mask |= retroBitA }
+            if micro.buttonMenu.isPressed { mask |= retroBitStart }
+            if micro.dpad.up.isPressed { mask |= retroBitUp }
+            if micro.dpad.down.isPressed { mask |= retroBitDown }
+            if micro.dpad.left.isPressed { mask |= retroBitLeft }
+            if micro.dpad.right.isPressed { mask |= retroBitRight }
+        }
+        state.pressedMask = mask
+        return state
+    }
+
     public func readInputState(port: UInt32, device: UInt32, index: UInt32, id: UInt32) -> Int16 {
-        guard port == 0 else { return 0 }
+        guard port < UInt32(Self.maxPlayers) else { return 0 }
+        let slot = Int(port)
 
         lock.lock()
-        let combinedMask = virtualPressedMask | physicalPressedMask
-        let lx = physicalLeftX != 0 ? physicalLeftX : virtualLeftX
-        let ly = physicalLeftY != 0 ? physicalLeftY : virtualLeftY
-        let rx = physicalRightX
-        let ry = physicalRightY
-        let ptrPressed = pointerPressed
+        let pad = physicalPads[slot]
+        let isFirstPlayer = slot == 0
+        let combinedMask = isFirstPlayer ? (virtualPressedMask | pad.pressedMask) : pad.pressedMask
+        let lx = pad.leftX != 0 || !isFirstPlayer ? pad.leftX : virtualLeftX
+        let ly = pad.leftY != 0 || !isFirstPlayer ? pad.leftY : virtualLeftY
+        let rx = pad.rightX
+        let ry = pad.rightY
+        let ptrPressed = isFirstPlayer && pointerPressed
         let ptrX = pointerX
         let ptrY = pointerY
         lock.unlock()
@@ -201,13 +247,9 @@ public final class ControllerInputManager: @unchecked Sendable {
     public func reset() {
         lock.lock()
         virtualPressedMask = 0
-        physicalPressedMask = 0
         virtualLeftX = 0
         virtualLeftY = 0
-        physicalLeftX = 0
-        physicalLeftY = 0
-        physicalRightX = 0
-        physicalRightY = 0
+        physicalPads = [PadState](repeating: PadState(), count: Self.maxPlayers)
         pointerPressed = false
         pointerX = 0
         pointerY = 0

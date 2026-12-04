@@ -64,6 +64,16 @@ public struct SettingsView: View {
                     SettingsRow(title: "Imagen y controles", subtitle: "Filtro de píxeles y mandos", systemImage: "gamecontroller.fill", color: .blue)
                 }
                 NavigationLink {
+                    OnlinePlaySettingsPage()
+                } label: {
+                    SettingsRow(
+                        title: "Juego online",
+                        subtitle: "Multijugador por internet en PSP y DS",
+                        systemImage: "globe",
+                        color: .indigo
+                    )
+                }
+                NavigationLink {
                     SavesSettingsPage()
                 } label: {
                     SettingsRow(

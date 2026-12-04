@@ -97,6 +97,9 @@ struct PerformanceSettingsPage: View {
 
 struct DisplayControlsSettingsPage: View {
     @Environment(AppSettingsStore.self) private var settings
+    @State private var controllers = ControllerConnectionMonitor()
+
+    private static let playerColors: [Color] = [.blue, .red, .green, .orange]
 
     var body: some View {
         @Bindable var settings = settings
@@ -117,7 +120,24 @@ struct DisplayControlsSettingsPage: View {
             } footer: {
                 Text("Compatible con mandos de PlayStation, Xbox, Switch Pro y MFi por Bluetooth.")
             }
+
+            Section {
+                ForEach(0..<ControllerInputManager.maxPlayers, id: \.self) { slot in
+                    let name = slot < controllers.playerNames.count ? controllers.playerNames[slot] : nil
+                    SettingsRow(
+                        title: "Jugador \(slot + 1)",
+                        subtitle: name ?? (slot == 0 ? "Controles táctiles" : "Libre: conecta otro mando"),
+                        systemImage: name == nil ? "person.crop.circle.badge.plus" : "gamecontroller.fill",
+                        color: name == nil ? .gray : Self.playerColors[slot]
+                    )
+                }
+            } header: {
+                Text("Multijugador local")
+            } footer: {
+                Text("Cada mando Bluetooth es un jugador, en el orden en que se conectan. Funciona en juegos de NES, SNES, Mega Drive, N64, PS1 y otras consolas con varios jugadores.")
+            }
         }
+        .onAppear { controllers.refreshConnectionState() }
         .kernelSettingsPage("Imagen y controles")
     }
 }
@@ -399,5 +419,80 @@ struct CatalogSourcesView: View {
         .sheet(isPresented: $showTelegramDirectSheet) { AddTelegramDirectSheet() }
         .sheet(isPresented: $showTeldriveSheet) { AddTeldriveSourceSheet() }
         .sheet(isPresented: $showJSONSheet) { AddCatalogSourceSheet() }
+    }
+}
+
+// MARK: - Online play
+
+struct OnlinePlaySettingsPage: View {
+    @Environment(AppSettingsStore.self) private var settings
+
+    var body: some View {
+        @Bindable var settings = settings
+
+        List {
+            Section {
+                SettingsTip(
+                    title: "Juega con tus amigos por internet",
+                    detail: "Funciona en juegos que ya tenían modo online o inalámbrico en la consola original. Todos los jugadores deben elegir el mismo servidor.",
+                    systemImage: "person.2.wave.2.fill"
+                )
+            }
+
+            Section {
+                Toggle(isOn: $settings.pspOnlineEnabled) {
+                    SettingsRow(
+                        title: "PSP: modo ad hoc online",
+                        subtitle: "Monster Hunter, Tekken, GTA y otros juegos con multijugador ad hoc",
+                        systemImage: "wifi",
+                        color: .indigo
+                    )
+                }
+                .tint(.indigo)
+                if settings.pspOnlineEnabled {
+                    ForEach(AppSettingsStore.pspAdhocServers, id: \.value) { server in
+                        SettingsChoiceCard(
+                            title: server.label,
+                            subtitle: server.value == "socom.cc" ? "El más usado por la comunidad." : "Servidor alternativo.",
+                            systemImage: "server.rack",
+                            color: .indigo,
+                            isSelected: settings.pspAdhocServer == server.value
+                        ) { settings.pspAdhocServer = server.value }
+                        .listRowBackground(Color.clear)
+                    }
+                }
+            } header: {
+                Text("PSP")
+            } footer: {
+                Text("Dentro del juego, entra en su modo ad hoc o multijugador como en la PSP real.")
+            }
+
+            Section {
+                ForEach(AppSettingsStore.dsOnlineServers, id: \.value) { server in
+                    SettingsChoiceCard(
+                        title: server.label,
+                        subtitle: Self.dsDetail(server.value),
+                        systemImage: server.value == "disabled" ? "wifi.slash" : "globe",
+                        color: .red,
+                        isSelected: settings.dsOnlineServer == server.value
+                    ) { settings.dsOnlineServer = server.value }
+                    .listRowBackground(Color.clear)
+                }
+            } header: {
+                Text("Nintendo DS (Wi-Fi Connection)")
+            } footer: {
+                Text("Mario Kart DS, Pokémon y otros juegos con Nintendo Wi-Fi Connection. El cambio se aplica al reiniciar el juego.")
+            }
+        }
+        .kernelSettingsPage("Juego online")
+    }
+
+    private static func dsDetail(_ value: String) -> String {
+        switch value {
+        case "178.62.43.212": return "Sustituto del servicio oficial, con más juegos compatibles."
+        case "95.217.77.181": return "Muy popular para Mario Kart DS."
+        case "172.104.88.237": return "Servidor alternativo de la comunidad."
+        default: return "Los juegos de DS no se conectan a internet."
+        }
     }
 }

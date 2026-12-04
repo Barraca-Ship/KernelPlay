@@ -8,6 +8,7 @@ public struct HomeView: View {
 
     @State private var showSettingsSheet = false
     @State private var showAddGamesSheet = false
+    @State private var showProfileSheet = false
 
     public init() {}
 
@@ -133,6 +134,11 @@ public struct HomeView: View {
                     AddGamesView(showsCloseButton: true)
                 }
             }
+            .fullScreenCover(isPresented: $showProfileSheet) {
+                NavigationStack {
+                    ProfileView(showsCloseButton: true)
+                }
+            }
         }
     }
 
@@ -154,6 +160,15 @@ public struct HomeView: View {
             KernelGlassCircleButton(systemImage: "plus", size: 38) {
                 showAddGamesSheet = true
             }
+
+            Button {
+                showProfileSheet = true
+            } label: {
+                ProfileAvatarView(size: 38)
+                    .overlay(Circle().stroke(KernelTheme.glassBorder, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Mi perfil")
 
             KernelGlassCircleButton(systemImage: "gearshape.fill", size: 38) {
                 showSettingsSheet = true

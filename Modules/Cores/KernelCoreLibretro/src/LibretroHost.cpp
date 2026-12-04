@@ -1159,7 +1159,10 @@ int32_t core_start(KPEmulatorCoreHandle instance) {
     }
 
     if (host->syms.set_controller_port_device) {
-        host->syms.set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+        // Local multiplayer: players 2-4 come from extra Bluetooth controllers.
+        for (unsigned port = 0; port < 4; ++port) {
+            host->syms.set_controller_port_device(port, RETRO_DEVICE_JOYPAD);
+        }
     }
 
     host->syms.get_system_av_info(&host->av_info);
