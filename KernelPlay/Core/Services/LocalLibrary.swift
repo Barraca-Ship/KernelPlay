@@ -196,6 +196,10 @@ public final class LocalLibrary {
         publish()
     }
 
+    public func reportImportError(_ message: String) {
+        lastReport = "No se pudo abrir el archivo: \(message)"
+    }
+
     public func clearReport() {
         lastReport = nil
     }

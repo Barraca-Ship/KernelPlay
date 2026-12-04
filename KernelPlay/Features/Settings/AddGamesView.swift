@@ -12,6 +12,9 @@ struct AddGamesView: View {
     private let remote = RemoteSourcesStore.shared
 
     @State private var showFileImporter = false
+    /// Folder mode needs its own picker: mixing `.folder` with files turns the iOS picker into
+    /// folder-selection mode, where "Abrir" stays disabled for files.
+    @State private var importsFolder = false
     @State private var showLinkSheet = false
     @State private var showWebDAVSheet = false
     @State private var showTelegramDirectSheet = false
@@ -26,12 +29,26 @@ struct AddGamesView: View {
             pendingSection
 
             Section {
-                Button { showFileImporter = true } label: {
+                Button {
+                    importsFolder = false
+                    showFileImporter = true
+                } label: {
                     SettingsRow(
                         title: "Desde Archivos",
                         subtitle: "En mi iPhone, iCloud Drive, USB o apps de nube instaladas",
-                        systemImage: "folder.fill",
+                        systemImage: "doc.fill",
                         color: .blue
+                    )
+                }
+                Button {
+                    importsFolder = true
+                    showFileImporter = true
+                } label: {
+                    SettingsRow(
+                        title: "Carpeta completa",
+                        subtitle: "Importa todos los juegos de una carpeta",
+                        systemImage: "folder.fill",
+                        color: .cyan
                     )
                 }
                 NavigationLink {
@@ -159,11 +176,14 @@ struct AddGamesView: View {
         }
         .fileImporter(
             isPresented: $showFileImporter,
-            allowedContentTypes: [.item, .folder],
-            allowsMultipleSelection: true
+            allowedContentTypes: importsFolder ? [.folder] : [.item],
+            allowsMultipleSelection: !importsFolder
         ) { result in
-            if case .success(let urls) = result {
+            switch result {
+            case .success(let urls):
                 Task { await library.importFiles(urls) }
+            case .failure(let error):
+                library.reportImportError(error.localizedDescription)
             }
         }
         .sheet(isPresented: $showLinkSheet) { DownloadLinkSheet() }
