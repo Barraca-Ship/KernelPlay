@@ -3,7 +3,7 @@ import UIKit
 
 /// Save-state browser of the running game: quick slot, autosave and 9 numbered slots, each
 /// with a thumbnail and date. Save overwrites a slot, Load restores it and resumes play.
-struct SaveStatesSheet: View {
+struct SaveStateSlotsSheet: View {
     @Environment(\.dismiss) private var dismiss
     let session: GameplaySession
     /// Called after a state was loaded (the caller closes the pause menu).

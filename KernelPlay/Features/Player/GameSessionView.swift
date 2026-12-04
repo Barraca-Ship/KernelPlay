@@ -124,7 +124,7 @@ public struct GameSessionView: View {
             TVCastSheet()
         }
         .sheet(isPresented: $showSaveStates) {
-            SaveStatesSheet(session: gameplay) {
+            SaveStateSlotsSheet(session: gameplay) {
                 Task { await closePauseOverlay() }
             }
         }
