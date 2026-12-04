@@ -7,6 +7,7 @@
 #include "rc_hash.h"
 #include "rc_libretro.h"
 #include "rc_runtime.h"
+#include "rc_runtime_types.h"
 
 #include <pthread.h>
 #include <stdio.h>
