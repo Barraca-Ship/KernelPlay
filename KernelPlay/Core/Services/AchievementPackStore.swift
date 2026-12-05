@@ -210,13 +210,13 @@ public final class AchievementPackStore {
     }
 
     private func loadUnlocks() {
-        guard let data = try? Data(contentsOf: unlocksURL) else {
+        guard fileManager.fileExists(atPath: unlocksURL.path) else {
             unlocks = [:]
             return
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let stored = try? decoder.decode(StoredUnlocks.self, from: data) else { return }
+        guard let stored = JSONFileStore.load(StoredUnlocks.self, from: unlocksURL, decoder: decoder) else { return }
         unlocks = stored.packs.mapValues { byID in
             Dictionary(uniqueKeysWithValues: byID.compactMap { key, date in Int(key).map { ($0, date) } })
         }

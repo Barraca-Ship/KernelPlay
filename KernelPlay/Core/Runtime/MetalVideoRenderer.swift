@@ -224,6 +224,15 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         var outputSize: SIMD2<Float>
     }
 
+    /// What a draw needs, captured under the lock so presenting can run without it.
+    private struct FrameToDraw {
+        let texture: MTLTexture
+        let layers: [CAMetalLayer]
+        let aspectRatio: Float
+        let filterMode: UInt32
+        let sampler: MTLSamplerState?
+    }
+
     private let lock = NSLock()
     private var screenFilterMode: UInt32 = 0
     private let device: MTLDevice?
@@ -235,14 +244,26 @@ public final class MetalVideoRenderer: @unchecked Sendable {
     private weak var metalLayer: CAMetalLayer?
     /// Second surface on an AirPlay / HDMI display (TV mode); drawn with the same frame.
     private weak var externalLayer: CAMetalLayer?
-    private var texture: MTLTexture?
+    /// Frames are uploaded round-robin into these textures, so the CPU never overwrites one the
+    /// GPU is still sampling for an earlier frame. `inFlight` holds one permit per texture: a
+    /// permit is taken before an upload and returned when the GPU finishes that frame.
+    private static let textureSlots = 3
+    private var textures: [MTLTexture] = []
+    private var currentSlot = 0
+    private let inFlight = DispatchSemaphore(value: MetalVideoRenderer.textureSlots)
     private var textureWidth: Int = 0
     private var textureHeight: Int = 0
+    /// Latest uploaded frame (screenshots, redraws while paused).
+    private var texture: MTLTexture? { textures.isEmpty ? nil : textures[currentSlot] }
     private var scratchBGRA: [UInt32] = []
 
     private var aspectRatio: Float = 4.0 / 3.0
     private var useNearestFilter: Bool = true
     private var isPaused: Bool = false
+    /// When the core last delivered a frame (`DispatchTime` uptime), to tell a running game from
+    /// one whose core stopped sending frames (stalled, loading, duplicating frames).
+    private var lastUploadUptime: UInt64 = 0
+    private static let idleRedrawThresholdNanos: UInt64 = 100_000_000
 
     private static let rgb565LUT: [UInt32] = {
         var table = [UInt32](repeating: 0xFF000000, count: 65536)
@@ -337,7 +358,7 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         }
         externalLayer = layer
         lock.unlock()
-        redrawLastFrameIfPaused()
+        redrawLastFrameIfIdle()
     }
 
     private static func usable(_ layer: CAMetalLayer?) -> CAMetalLayer? {
@@ -349,7 +370,7 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         lock.lock()
         useNearestFilter = enabled
         lock.unlock()
-        redrawLastFrameIfPaused()
+        redrawLastFrameIfIdle()
     }
 
     /// Screen filter drawn by the fragment shader (see `ScreenFilter`).
@@ -357,7 +378,7 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         lock.lock()
         screenFilterMode = filter.shaderMode
         lock.unlock()
-        redrawLastFrameIfPaused()
+        redrawLastFrameIfIdle()
     }
 
     /// Last emulated frame as an image (screenshots and save-state thumbnails).
@@ -427,22 +448,47 @@ public final class MetalVideoRenderer: @unchecked Sendable {
     ) {
         guard width > 0, height > 0 else { return }
 
-        lock.lock()
-        defer { lock.unlock() }
+        // Wait for a texture slot the GPU has finished with. If it is this far behind, drop the
+        // frame instead of stalling emulation (and the audio it feeds).
+        guard inFlight.wait(timeout: .now() + .milliseconds(100)) == .success else { return }
 
+        lock.lock()
+        let frame = uploadFrameLocked(data: data, width: width, height: height, pitch: pitch, pixelFormat: pixelFormat)
+        lock.unlock()
+
+        // Drawn without the lock: `nextDrawable()` can block for up to a second, and the main
+        // thread takes the lock to pause, change filters or take screenshots.
+        guard let frame, !frame.layers.isEmpty else {
+            inFlight.signal()
+            return
+        }
+        present(frame)
+    }
+
+    /// Copies the core's frame into the next texture slot. Returns what to draw, or nil when
+    /// there is nothing to do (paused, or no surface and no browser TV).
+    private func uploadFrameLocked(
+        data: UnsafeRawPointer,
+        width: Int,
+        height: Int,
+        pitch: Int,
+        pixelFormat: UInt32
+    ) -> FrameToDraw? {
         guard !isPaused,
               let device,
-              let commandQueue,
-              let pipelineState else {
-            return
+              commandQueue != nil,
+              pipelineState != nil else {
+            return nil
         }
         let phoneLayer = Self.usable(metalLayer)
         let tvLayer = Self.usable(externalLayer)
         let streamsToBrowser = TVStreamServer.shared.wantsFrame()
-        guard phoneLayer != nil || tvLayer != nil || streamsToBrowser else { return }
+        guard phoneLayer != nil || tvLayer != nil || streamsToBrowser else { return nil }
 
-        ensureTextureLocked(device: device, width: width, height: height)
-        guard let texture else { return }
+        ensureTexturesLocked(device: device, width: width, height: height)
+        guard !textures.isEmpty else { return nil }
+        let slot = (currentSlot + 1) % textures.count
+        let texture = textures[slot]
 
         let region = MTLRegionMake2D(0, 0, width, height)
         // Anonymous C enum constants import as Int; normalize so the match compiles either way.
@@ -476,17 +522,25 @@ public final class MetalVideoRenderer: @unchecked Sendable {
             }
         }
 
-        if let phoneLayer {
-            drawLocked(texture: texture, layer: phoneLayer, commandQueue: commandQueue, pipelineState: pipelineState)
-        }
-        if let tvLayer {
-            drawLocked(texture: texture, layer: tvLayer, commandQueue: commandQueue, pipelineState: pipelineState)
-        }
+        currentSlot = slot
+        lastUploadUptime = DispatchTime.now().uptimeNanoseconds
+        return frameToDrawLocked(texture: texture, layers: [phoneLayer, tvLayer].compactMap { $0 })
+    }
+
+    private func frameToDrawLocked(texture: MTLTexture, layers: [CAMetalLayer]) -> FrameToDraw {
+        FrameToDraw(
+            texture: texture,
+            layers: layers,
+            aspectRatio: aspectRatio,
+            filterMode: screenFilterMode,
+            sampler: useNearestFilter ? nearestSampler : linearSampler
+        )
     }
 
     public func teardown() {
         lock.lock()
-        texture = nil
+        textures = []
+        currentSlot = 0
         textureWidth = 0
         textureHeight = 0
         scratchBGRA.removeAll(keepingCapacity: false)
@@ -495,17 +549,31 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func redrawLastFrameIfPaused() {
+    /// Shows the last frame again after a filter or surface change. Only needed while paused or
+    /// while the core sends no frames: a running game shows the change on its next frame, and
+    /// skipping the redraw then avoids racing the emulation thread for texture slots.
+    private func redrawLastFrameIfIdle() {
+        // Runs on the main thread, so it never waits for a texture slot.
+        guard inFlight.wait(timeout: .now()) == .success else { return }
         lock.lock()
-        defer { lock.unlock() }
-        guard let texture, let commandQueue, let pipelineState else { return }
-        for layer in [Self.usable(metalLayer), Self.usable(externalLayer)].compactMap({ $0 }) {
-            drawLocked(texture: texture, layer: layer, commandQueue: commandQueue, pipelineState: pipelineState)
+        var frame: FrameToDraw?
+        let sinceLastUpload = DispatchTime.now().uptimeNanoseconds &- lastUploadUptime
+        if isPaused || sinceLastUpload > Self.idleRedrawThresholdNanos, let texture {
+            frame = frameToDrawLocked(
+                texture: texture,
+                layers: [Self.usable(metalLayer), Self.usable(externalLayer)].compactMap { $0 }
+            )
         }
+        lock.unlock()
+        guard let frame, !frame.layers.isEmpty else {
+            inFlight.signal()
+            return
+        }
+        present(frame)
     }
 
-    private func ensureTextureLocked(device: MTLDevice, width: Int, height: Int) {
-        if texture != nil && textureWidth == width && textureHeight == height {
+    private func ensureTexturesLocked(device: MTLDevice, width: Int, height: Int) {
+        if !textures.isEmpty && textureWidth == width && textureHeight == height {
             return
         }
         let desc = MTLTextureDescriptor.texture2DDescriptor(
@@ -515,7 +583,22 @@ public final class MetalVideoRenderer: @unchecked Sendable {
             mipmapped: false
         )
         desc.usage = [.shaderRead]
-        texture = device.makeTexture(descriptor: desc)
+        var created: [MTLTexture] = []
+        for _ in 0..<Self.textureSlots {
+            guard let texture = device.makeTexture(descriptor: desc) else { break }
+            created.append(texture)
+        }
+        currentSlot = 0
+        // With fewer slots than permits the CPU could overwrite a texture the GPU is still
+        // sampling. Keep none (frames are dropped) and try again on the next frame.
+        guard created.count == Self.textureSlots else {
+            textures = []
+            textureWidth = 0
+            textureHeight = 0
+            return
+        }
+        // Command buffers still in flight keep the previous textures alive until they finish.
+        textures = created
         textureWidth = width
         textureHeight = height
     }
@@ -546,57 +629,77 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         }
     }
 
-    private func drawLocked(
-        texture: MTLTexture,
-        layer: CAMetalLayer,
-        commandQueue: MTLCommandQueue,
-        pipelineState: MTLRenderPipelineState
-    ) {
+    /// Draws `frame` on each of its surfaces in one command buffer and returns the texture slot
+    /// permit once the GPU is done with it.
+    private func present(_ frame: FrameToDraw) {
+        let slotRelease = inFlight
+        guard let commandQueue,
+              let pipelineState,
+              let commandBuffer = commandQueue.makeCommandBuffer() else {
+            slotRelease.signal()
+            return
+        }
+        commandBuffer.addCompletedHandler { _ in slotRelease.signal() }
         autoreleasepool {
-            guard let drawable = layer.nextDrawable(),
-                  let commandBuffer = commandQueue.makeCommandBuffer() else {
-                return
+            for layer in frame.layers {
+                guard let drawable = layer.nextDrawable() else { continue }
+                if encode(
+                    frame,
+                    into: drawable.texture,
+                    drawableSize: layer.drawableSize,
+                    commandBuffer: commandBuffer,
+                    pipelineState: pipelineState
+                ) {
+                    commandBuffer.present(drawable)
+                }
             }
-
-            let passDesc = MTLRenderPassDescriptor()
-            passDesc.colorAttachments[0].texture = drawable.texture
-            passDesc.colorAttachments[0].loadAction = .clear
-            passDesc.colorAttachments[0].storeAction = .store
-            passDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-
-            guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDesc) else {
-                return
-            }
-
-            let dw = Float(max(layer.drawableSize.width, 1))
-            let dh = Float(max(layer.drawableSize.height, 1))
-            let viewAspect = dw / dh
-            let targetAspect = max(aspectRatio, 0.1)
-
-            var scaleX: Float = 1.0
-            var scaleY: Float = 1.0
-            if viewAspect > targetAspect {
-                scaleX = targetAspect / viewAspect
-            } else {
-                scaleY = viewAspect / targetAspect
-            }
-            var uniforms = QuadUniforms(scale: SIMD2<Float>(scaleX, scaleY))
-
-            encoder.setRenderPipelineState(pipelineState)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<QuadUniforms>.stride, index: 0)
-            var filter = FilterUniforms(
-                mode: screenFilterMode,
-                sourceSize: SIMD2<Float>(Float(texture.width), Float(texture.height)),
-                outputSize: SIMD2<Float>(dw * scaleX, dh * scaleY)
-            )
-            encoder.setFragmentBytes(&filter, length: MemoryLayout<FilterUniforms>.stride, index: 0)
-            encoder.setFragmentTexture(texture, index: 0)
-            encoder.setFragmentSamplerState(useNearestFilter ? nearestSampler : linearSampler, index: 0)
-            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            encoder.endEncoding()
-
-            commandBuffer.present(drawable)
             commandBuffer.commit()
         }
+    }
+
+    private func encode(
+        _ frame: FrameToDraw,
+        into target: MTLTexture,
+        drawableSize: CGSize,
+        commandBuffer: MTLCommandBuffer,
+        pipelineState: MTLRenderPipelineState
+    ) -> Bool {
+        let passDesc = MTLRenderPassDescriptor()
+        passDesc.colorAttachments[0].texture = target
+        passDesc.colorAttachments[0].loadAction = .clear
+        passDesc.colorAttachments[0].storeAction = .store
+        passDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDesc) else {
+            return false
+        }
+
+        let dw = Float(max(drawableSize.width, 1))
+        let dh = Float(max(drawableSize.height, 1))
+        let viewAspect = dw / dh
+        let targetAspect = max(frame.aspectRatio, 0.1)
+
+        var scaleX: Float = 1.0
+        var scaleY: Float = 1.0
+        if viewAspect > targetAspect {
+            scaleX = targetAspect / viewAspect
+        } else {
+            scaleY = viewAspect / targetAspect
+        }
+        var uniforms = QuadUniforms(scale: SIMD2<Float>(scaleX, scaleY))
+
+        encoder.setRenderPipelineState(pipelineState)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<QuadUniforms>.stride, index: 0)
+        var filter = FilterUniforms(
+            mode: frame.filterMode,
+            sourceSize: SIMD2<Float>(Float(frame.texture.width), Float(frame.texture.height)),
+            outputSize: SIMD2<Float>(dw * scaleX, dh * scaleY)
+        )
+        encoder.setFragmentBytes(&filter, length: MemoryLayout<FilterUniforms>.stride, index: 0)
+        encoder.setFragmentTexture(frame.texture, index: 0)
+        encoder.setFragmentSamplerState(frame.sampler, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        encoder.endEncoding()
+        return true
     }
 }

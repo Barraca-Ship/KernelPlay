@@ -107,8 +107,7 @@ public final class GameplaySettingsStore {
     private init() {
         StorageLayout.ensurePersistentDirectoriesExist()
         fileURL = StorageLayout.appDataDirectory.appendingPathComponent("gameplay_settings.json")
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode(GameplayPrefs.self, from: data) {
+        if let decoded = JSONFileStore.load(GameplayPrefs.self, from: fileURL) {
             prefs = decoded
         } else {
             prefs = GameplayPrefs()

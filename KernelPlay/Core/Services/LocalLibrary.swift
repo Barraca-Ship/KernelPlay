@@ -15,6 +15,12 @@ public extension StorageLayout {
     static var romsStagingDirectory: URL {
         romsRoot.appendingPathComponent("_Pendientes", isDirectory: true)
     }
+
+    /// Hidden work folder for copies and ZIP extractions in progress. Files only reach
+    /// `_Pendientes` once complete, so a rescan (or a crash mid-copy) never registers half a file.
+    static var romsIncomingDirectory: URL {
+        romsStagingDirectory.appendingPathComponent(".incoming", isDirectory: true)
+    }
 }
 
 /// A ROM stored on the device. `relativePath` is relative to `StorageLayout.romsRoot` because the
@@ -60,6 +66,10 @@ public final class LocalLibrary {
     }
 
     private let indexURL: URL
+    /// Tail of the queue that runs imports and rescans one at a time. Without it a rescan
+    /// triggered by returning to the app could pick up a file another import is still copying.
+    private var pipelineTail: Task<Void, Never>?
+    private var rescanQueued = false
 
     private init() {
         StorageLayout.ensurePersistentDirectoriesExist()
@@ -72,11 +82,30 @@ public final class LocalLibrary {
         game.romUrl.isFileURL
     }
 
+    /// Runs `work` after every import or rescan queued before it. Never call it from inside
+    /// another serialized block (it would wait for itself).
+    @discardableResult
+    private func serialized<T: Sendable>(_ work: @escaping @MainActor () async -> T) async -> T {
+        let previous = pipelineTail
+        let task = Task { @MainActor () -> T in
+            await previous?.value
+            return await work()
+        }
+        pipelineTail = Task { _ = await task.value }
+        return await task.value
+    }
+
     // MARK: - Import entry points
 
     /// Files picker, share sheet ("Abrir con…"), AirDrop and drag & drop all end here.
     public func importFiles(_ urls: [URL]) async {
         guard !urls.isEmpty else { return }
+        await serialized { [self] in
+            await performImport(urls)
+        }
+    }
+
+    private func performImport(_ urls: [URL]) async {
         var staged: [URL] = []
         var failures: [String] = []
 
@@ -136,27 +165,49 @@ public final class LocalLibrary {
         }
 
         let name = Self.safeFileName(suggestedName ?? result.suggestedFileName ?? url.lastPathComponent)
-        let staged = try await Task.detached(priority: .userInitiated) {
-            try Self.stage(result.fileURL, preferredName: name, move: true)
-        }.value
-        await ingest(staged, extraFailures: [])
+        let outcome: Result<Void, Error> = await serialized { [self] in
+            do {
+                let staged = try await Task.detached(priority: .userInitiated) {
+                    try Self.stage(result.fileURL, preferredName: name, move: true)
+                }.value
+                await ingest(staged, extraFailures: [])
+                return .success(())
+            } catch {
+                try? FileManager.default.removeItem(at: result.fileURL)
+                progress = nil
+                return .failure(error)
+            }
+        }
+        try outcome.get()
     }
 
     /// A file already written to a temporary location (Wi-Fi transfer upload).
     public func importReceivedFile(at url: URL, name: String) async {
-        do {
-            let staged = try await Task.detached(priority: .userInitiated) {
-                try Self.stage(url, preferredName: Self.safeFileName(name), move: true)
-            }.value
-            await ingest(staged, extraFailures: [])
-        } catch {
-            try? FileManager.default.removeItem(at: url)
-            lastReport = "\(name): \(error.localizedDescription)"
+        await serialized { [self] in
+            do {
+                let staged = try await Task.detached(priority: .userInitiated) {
+                    try Self.stage(url, preferredName: Self.safeFileName(name), move: true)
+                }.value
+                await ingest(staged, extraFailures: [])
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                lastReport = "\(name): \(error.localizedDescription)"
+            }
         }
     }
 
     /// Picks up files copied with Finder/iTunes File Sharing, the Files app, or "Open in" inbox.
     public func rescan() async {
+        // Coming back to the app several times while an import runs needs only one rescan.
+        guard !rescanQueued else { return }
+        rescanQueued = true
+        await serialized { [self] in
+            rescanQueued = false
+            await performRescan()
+        }
+    }
+
+    private func performRescan() async {
         let knownPaths = Set(records.map(\.relativePath))
         let pendingPaths = Set(pending.map(\.relativePath))
         let found = await Task.detached(priority: .utility) {
@@ -172,14 +223,16 @@ public final class LocalLibrary {
     public func assign(_ item: PendingRom, to console: ConsoleID) async {
         pending.removeAll { $0.relativePath == item.relativePath }
         let source = StorageLayout.romsRoot.appendingPathComponent(item.relativePath)
-        do {
-            let record = try await Task.detached(priority: .userInitiated) {
-                try Self.register(fileAt: source, console: console)
-            }.value
-            await add([record])
-            lastReport = "\(record.game.title) añadido a \(console.spec.shortName)"
-        } catch {
-            lastReport = "No se pudo mover \(item.fileName): \(error.localizedDescription)"
+        await serialized { [self] in
+            do {
+                let record = try await Task.detached(priority: .userInitiated) {
+                    try Self.register(fileAt: source, console: console)
+                }.value
+                await add([record])
+                lastReport = "\(record.game.title) añadido a \(console.spec.shortName)"
+            } catch {
+                lastReport = "No se pudo mover \(item.fileName): \(error.localizedDescription)"
+            }
         }
     }
 
@@ -285,8 +338,7 @@ public final class LocalLibrary {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: indexURL),
-              let stored = try? JSONDecoder().decode([LocalRomRecord].self, from: data) else {
+        guard let stored = JSONFileStore.load([LocalRomRecord].self, from: indexURL) else {
             return
         }
         records = stored.compactMap { record in
@@ -299,9 +351,7 @@ public final class LocalLibrary {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(records) {
-            try? data.write(to: indexURL, options: .atomic)
-        }
+        JSONFileStore.save(records, to: indexURL)
     }
 
     // MARK: - File work (off the main actor)
@@ -335,16 +385,35 @@ public final class LocalLibrary {
 
         let name = safeFileName(preferredName ?? source.lastPathComponent)
         if (name as NSString).pathExtension.lowercased() == "zip" {
-            let extracted = try ZipArchiveExtractor.extract(source, into: StorageLayout.romsStagingDirectory)
+            // Extract into a private folder first, then move the finished files into staging.
+            let work = StorageLayout.romsIncomingDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try fm.createDirectory(at: work, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: work) }
+            let extracted = try ZipArchiveExtractor.extract(source, into: work)
+            var placed: [URL] = []
+            for file in extracted {
+                let destination = uniqueURL(in: StorageLayout.romsStagingDirectory, name: file.lastPathComponent)
+                try fm.moveItem(at: file, to: destination)
+                placed.append(destination)
+            }
             if move { try? fm.removeItem(at: source) }
-            return extracted
+            return placed
         }
 
         let destination = uniqueURL(in: StorageLayout.romsStagingDirectory, name: name)
         if move {
+            // Same volume (tmp, Inbox, Documents): a rename, so the file appears complete at once.
             try fm.moveItem(at: source, to: destination)
         } else {
-            try fm.copyItem(at: source, to: destination)
+            try fm.createDirectory(at: StorageLayout.romsIncomingDirectory, withIntermediateDirectories: true)
+            let partial = StorageLayout.romsIncomingDirectory.appendingPathComponent(UUID().uuidString + ".part")
+            do {
+                try fm.copyItem(at: source, to: partial)
+                try fm.moveItem(at: partial, to: destination)
+            } catch {
+                try? fm.removeItem(at: partial)
+                throw error
+            }
         }
         return [destination]
     }
@@ -420,6 +489,10 @@ public final class LocalLibrary {
     nonisolated private static func collectLooseFiles(excluding known: Set<String>) -> [URL] {
         let fm = FileManager.default
         var found: [URL] = []
+
+        // Leftovers of a copy or extraction cut short (the app was closed mid-import). Rescans
+        // run in the import queue, so nothing is writing there now.
+        try? fm.removeItem(at: StorageLayout.romsIncomingDirectory)
 
         // Top-level Documents files and the system "Open in" inbox are moved into staging first.
         let reserved: Set<String> = ["ROMs", "Saves", "SystemFiles", "System", "CatalogCache"]

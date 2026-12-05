@@ -545,6 +545,22 @@ public struct GameDetailView: View {
             return
         }
 
+        // Same rules as the readiness badge (console-level JIT requirement, Switch on devices
+        // below its RAM recommendation without JIT). Every way of starting a game — Play button,
+        // Siri, Spotlight, Home Screen quick actions — ends here, so none can skip them.
+        let state = readiness
+        if state.isBlockingLaunch {
+            switch state {
+            case .missingSystemFiles:
+                showMissingFilesSheet = true
+            case .unsupportedFormat:
+                showBlockedFormatAlert = true
+            default:
+                showJITSheet = true
+            }
+            return
+        }
+
         if let advisory = coreLifecycleManager.switchAdvisory(for: game.console) {
             pendingCoreSwitchAdvisory = advisory
             return

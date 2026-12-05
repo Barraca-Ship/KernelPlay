@@ -47,7 +47,7 @@ public final class CheatStore {
         let key = "\(console.rawValue)/\(gameID)"
         if let cached = cache[key] { return cached }
         let url = Self.fileURL(console: console, gameID: gameID)
-        let loaded = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([CheatCode].self, from: $0) } ?? []
+        let loaded = JSONFileStore.load([CheatCode].self, from: url) ?? []
         cache[key] = loaded
         return loaded
     }

@@ -129,8 +129,7 @@ public final class ControllerMappingStore {
     private init() {
         StorageLayout.ensurePersistentDirectoriesExist()
         fileURL = StorageLayout.appDataDirectory.appendingPathComponent("controller_mappings.json")
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([String: [String: String]].self, from: data) {
+        if let decoded = JSONFileStore.load([String: [String: String]].self, from: fileURL) {
             mappings = decoded
         } else {
             mappings = [:]
@@ -169,8 +168,7 @@ public final class ControllerMappingStore {
 
     /// Reloads from disk (after a backup restore).
     public func reload() {
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([String: [String: String]].self, from: data) {
+        if let decoded = JSONFileStore.load([String: [String: String]].self, from: fileURL) {
             mappings = decoded
         }
     }

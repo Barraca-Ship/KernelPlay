@@ -57,6 +57,12 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
     private var nominalFPS: Double = 60.0
     private var autoSaveTask: Task<Void, Never>?
     private var appObservers: [NSObjectProtocol] = []
+    /// True while the core is paused because the app is inactive or in the background (not by
+    /// the player). Guarded by `stateLock`.
+    private var _systemSuspended = false
+    /// Serialises the system pause/resume calls so a quick inactive → active bounce cannot run
+    /// the resume before the pause.
+    private let systemControlQueue = DispatchQueue(label: "com.kernelplay.core-system-control", qos: .userInitiated)
 
     public init(
         spec: ConsoleSpec,
@@ -290,15 +296,24 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             stateLock.lock()
             self.coreVTableBox = nil
             stateLock.unlock()
-            setState(.failed("Error al iniciar la ROM en el núcleo (código \(startCode))."))
+            let knownReason = Self.startFailureReason(code: startCode, console: launchContext.game.console)
+            setState(.failed(knownReason ?? "Error al iniciar la ROM en el núcleo (código \(startCode))."))
             throw EmulatorCoreError.dynamicFrameworkLoadFailed(
                 framework: Self.subCoreFrameworkName(for: launchContext.game.console, ps1Engine: ps1Engine),
-                reason: "El núcleo no pudo iniciar la ROM (código \(startCode)). Verifica formato de ROM o archivos del sistema."
+                reason: knownReason ?? "El núcleo no pudo iniciar la ROM (código \(startCode)). Verifica formato de ROM o archivos del sistema."
             )
         }
 
+        stateLock.lock()
+        _systemSuspended = false
+        stateLock.unlock()
         setState(.running)
         startMaintenanceTasks()
+        // Launched while the app was already inactive (e.g. Siri or a system alert on screen):
+        // apply the system pause now, as the resign notification fired before the observers.
+        if await MainActor.run(body: { UIApplication.shared.applicationState != .active }) {
+            suspendForSystem()
+        }
     }
 
     public func pause() async {
@@ -350,6 +365,7 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
         stateLock.lock()
         let box = coreVTableBox
         self.coreVTableBox = nil
+        _systemSuspended = false
         let retainedFallback = fallbackStreamBoxUnmanaged
         self.fallbackStreamBoxUnmanaged = nil
         self.achievementStreamVTable = nil
@@ -633,6 +649,24 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
 
     // MARK: - Sub-core Paths & Stream VTable Resolution
 
+    /// User-facing reason for the start codes a core reports synchronously (see `melo_start` in
+    /// KernelMeloVertexAdapter.mm). Nil for codes without a specific explanation.
+    static func startFailureReason(code: Int32, console: ConsoleID) -> String? {
+        guard console == .switch else { return nil }
+        switch code {
+        case -2:
+            return "La partida anterior de Switch no terminó de cerrarse. Cierra KernelPlay del todo y vuelve a abrirla."
+        case -30:
+            return "Falta prod.keys de Switch. Añádelo en Ajustes > BIOS y firmware."
+        case -31, -33:
+            return "No se pudo preparar el núcleo de Switch (código \(code)). Cierra KernelPlay y vuelve a intentarlo."
+        case -32:
+            return "No se pudo abrir el juego de Switch. Comprueba que el archivo está completo."
+        default:
+            return nil
+        }
+    }
+
     public static func subCoreFrameworkName(for console: ConsoleID, ps1Engine: PS1CoreEngine = .performance) -> String {
         switch console {
         case .gba:
@@ -856,20 +890,19 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.renderer.setPaused(true)
-            self.audioOutput.pause()
-            Task { await self.saveSRAM() }
+            self.suspendForSystem()
+            MainActor.assumeIsolated {
+                BackgroundWork.run("KernelPlay.SaveSRAM") { [weak self] in
+                    await self?.saveSRAM()
+                }
+            }
         }
         let activeObs = center.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
-            if self.lifecycleState == .running {
-                self.renderer.setPaused(false)
-                self.audioOutput.resume()
-            }
+            self?.resumeFromSystem()
         }
         let bgObs = center.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
@@ -877,11 +910,57 @@ public final class LibretroCoreAdapter: EmulatorCoreProtocol, @unchecked Sendabl
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.renderer.setPaused(true)
-            self.audioOutput.pause()
-            Task { await self.saveSRAM() }
+            self.suspendForSystem()
+            MainActor.assumeIsolated {
+                BackgroundWork.run("KernelPlay.SaveSRAM") { [weak self] in
+                    await self?.saveSRAM()
+                }
+            }
         }
         appObservers = [resignObs, activeObs, bgObs]
+    }
+
+    /// Pauses the core itself, not only video and audio, while the app is inactive or in the
+    /// background. A running core keeps submitting GPU work, which iOS punishes by terminating
+    /// the app, and the game would keep advancing while the player is away. Cores that are
+    /// already paused by the player are left alone.
+    private func suspendForSystem() {
+        stateLock.lock()
+        guard _lifecycleState == .running, !_systemSuspended else {
+            stateLock.unlock()
+            return
+        }
+        _systemSuspended = true
+        let box = coreVTableBox
+        stateLock.unlock()
+
+        renderer.setPaused(true)
+        audioOutput.pause()
+        if let box, let instance = box.vtable.instance {
+            systemControlQueue.async {
+                box.vtable.pause?(instance)
+            }
+        }
+    }
+
+    /// Undoes `suspendForSystem` when the app is active again, unless the player paused the
+    /// game in the meantime.
+    private func resumeFromSystem() {
+        stateLock.lock()
+        let wasSuspended = _systemSuspended
+        _systemSuspended = false
+        let isRunning = _lifecycleState == .running
+        let box = coreVTableBox
+        stateLock.unlock()
+
+        guard isRunning else { return }
+        renderer.setPaused(false)
+        audioOutput.resume()
+        if wasSuspended, let box, let instance = box.vtable.instance {
+            systemControlQueue.async {
+                box.vtable.resume?(instance)
+            }
+        }
     }
 
     private func stopMaintenanceTasks() {

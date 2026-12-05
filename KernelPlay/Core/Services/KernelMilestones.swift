@@ -105,8 +105,7 @@ public final class MilestoneEngine {
     private init() {
         StorageLayout.ensurePersistentDirectoriesExist()
         stateURL = StorageLayout.appDataDirectory.appendingPathComponent("milestones.json")
-        if let data = try? Data(contentsOf: stateURL),
-           let decoded = try? JSONDecoder().decode([String: Date].self, from: data) {
+        if let decoded = JSONFileStore.load([String: Date].self, from: stateURL) {
             unlocked = decoded
             hasPersistedState = true
         } else {

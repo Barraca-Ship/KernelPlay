@@ -93,8 +93,7 @@ public final class CollectionStore {
     }
 
     private func load() {
-        if let data = try? Data(contentsOf: storeURL),
-           let decoded = try? JSONDecoder().decode([GameCollection].self, from: data),
+        if let decoded = JSONFileStore.load([GameCollection].self, from: storeURL),
            !decoded.isEmpty {
             collections = decoded
         } else {
@@ -104,8 +103,6 @@ public final class CollectionStore {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(collections) {
-            try? data.write(to: storeURL, options: .atomic)
-        }
+        JSONFileStore.save(collections, to: storeURL)
     }
 }

@@ -10,6 +10,8 @@ enum ZipArchiveExtractor {
         case encrypted(String)
         case unsupportedMethod(String, UInt16)
         case noGames
+        case damaged(String)
+        case insufficientSpace
 
         var errorDescription: String? {
             switch self {
@@ -18,6 +20,8 @@ enum ZipArchiveExtractor {
             case .encrypted(let name): return "\(name) está protegido con contraseña"
             case .unsupportedMethod(let name, let method): return "\(name) usa una compresión no compatible (\(method))"
             case .noGames: return "El .zip no contiene ningún juego compatible"
+            case .damaged(let name): return "\(name) está dañado dentro del .zip (tamaño o CRC incorrectos)"
+            case .insufficientSpace: return "No hay espacio libre suficiente para descomprimir el .zip"
             }
         }
     }
@@ -29,9 +33,12 @@ enum ZipArchiveExtractor {
         let compressedSize: UInt64
         let uncompressedSize: UInt64
         let localHeaderOffset: UInt64
+        let crc32: UInt32
     }
 
     private static let chunkSize = 1 << 20
+    /// Space left free on the device after extracting.
+    private static let freeSpaceMargin: UInt64 = 256 * 1024 * 1024
 
     static func extract(_ archive: URL, into directory: URL) throws -> [URL] {
         try extract(archive, into: directory, extensions: Set(ConsoleSpec.ordered.flatMap(\.supportedFormats)))
@@ -50,6 +57,7 @@ enum ZipArchiveExtractor {
                 && supported.contains((leaf as NSString).pathExtension.lowercased())
         }
         guard !entries.isEmpty else { throw ZipError.noGames }
+        try ensureFreeSpace(for: entries, in: directory)
 
         var extracted: [URL] = []
         for entry in entries {
@@ -73,14 +81,21 @@ enum ZipArchiveExtractor {
         let handle = try FileHandle(forReadingFrom: archive)
         defer { try? handle.close() }
 
+        // Filtered before the space check so skipped entries do not count towards it.
+        let entries = try readCentralDirectory(handle).filter { entry in
+            let parts = entry.name.split(separator: "/")
+            return !entry.name.hasSuffix("/")
+                && !parts.isEmpty
+                && !entry.name.hasPrefix("/")
+                && !entry.name.hasPrefix("__MACOSX/")
+                && !parts.contains("..")
+                && !parts.contains(".")
+        }
+        try ensureFreeSpace(for: entries, in: directory)
+
         var extracted: [URL] = []
-        for entry in try readCentralDirectory(handle) where !entry.name.hasSuffix("/") {
+        for entry in entries {
             let parts = entry.name.split(separator: "/").map(String.init)
-            guard !parts.isEmpty,
-                  !entry.name.hasPrefix("/"),
-                  !entry.name.hasPrefix("__MACOSX/"),
-                  !parts.contains(".."),
-                  !parts.contains(".") else { continue }
             let destination = parts.reduce(directory) { $0.appendingPathComponent($1) }
             try FileManager.default.createDirectory(
                 at: destination.deletingLastPathComponent(),
@@ -127,6 +142,7 @@ enum ZipArchiveExtractor {
             guard cursor + 46 <= directory.count, u32(directory, cursor) == 0x02014b50 else { throw ZipError.corrupt }
             let flags = u16(directory, cursor + 8)
             let method = u16(directory, cursor + 10)
+            let crc = u32(directory, cursor + 16)
             var compressed = UInt64(u32(directory, cursor + 20))
             var uncompressed = UInt64(u32(directory, cursor + 24))
             let nameLength = Int(u16(directory, cursor + 28))
@@ -160,11 +176,30 @@ enum ZipArchiveExtractor {
                 flags: flags,
                 compressedSize: compressed,
                 uncompressedSize: uncompressed,
-                localHeaderOffset: localOffset
+                localHeaderOffset: localOffset,
+                crc32: crc
             ))
             cursor = nameStart + nameLength + extraLength + commentLength
         }
         return entries
+    }
+
+    /// Refuses archives whose declared contents do not fit in the free space. The declared sizes
+    /// are also enforced while extracting, so a crafted archive cannot write more than this.
+    private static func ensureFreeSpace(for entries: [Entry], in directory: URL) throws {
+        let needed = entries.reduce(UInt64(0)) { total, entry in
+            let (sum, overflow) = total.addingReportingOverflow(entry.uncompressedSize)
+            return overflow ? .max : sum
+        }
+        let key: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey]
+        let available = [directory, FileManager.default.temporaryDirectory].lazy
+            .compactMap { try? $0.resourceValues(forKeys: key).volumeAvailableCapacityForImportantUsage }
+            .first
+        guard let available else { return }
+        let usable = UInt64(max(0, available))
+        guard usable > freeSpaceMargin, needed <= usable - freeSpaceMargin else {
+            throw ZipError.insufficientSpace
+        }
     }
 
     // MARK: - Entry extraction
@@ -184,21 +219,42 @@ enum ZipArchiveExtractor {
         try handle.seek(toOffset: dataOffset)
 
         if entry.method == 0 {
+            guard entry.compressedSize == entry.uncompressedSize else { throw ZipError.damaged(leaf) }
             var remaining = entry.compressedSize
+            var crc: UInt32 = 0
             while remaining > 0 {
                 let count = Int(min(UInt64(chunkSize), remaining))
                 guard let chunk = try handle.read(upToCount: count), !chunk.isEmpty else { throw ZipError.corrupt }
+                crc = ZipArchiveWriter.crc32(crc, chunk)
                 try output.write(contentsOf: chunk)
                 remaining -= UInt64(chunk.count)
             }
+            guard crc == entry.crc32 else { throw ZipError.damaged(leaf) }
             return
         }
 
-        try inflate(from: handle, compressedSize: entry.compressedSize, into: output)
+        let result = try inflate(
+            from: handle,
+            compressedSize: entry.compressedSize,
+            limit: entry.uncompressedSize,
+            into: output,
+            name: leaf
+        )
+        guard result.written == entry.uncompressedSize, result.crc == entry.crc32 else {
+            throw ZipError.damaged(leaf)
+        }
     }
 
     /// Raw DEFLATE (what ZIP stores) through `COMPRESSION_ZLIB`, which expects no zlib header.
-    private static func inflate(from input: FileHandle, compressedSize: UInt64, into output: FileHandle) throws {
+    /// Stops as soon as the output would exceed `limit` (the size the archive declares), so a
+    /// "zip bomb" cannot fill the device. Returns the bytes written and their CRC-32.
+    private static func inflate(
+        from input: FileHandle,
+        compressedSize: UInt64,
+        limit: UInt64,
+        into output: FileHandle,
+        name: String
+    ) throws -> (written: UInt64, crc: UInt32) {
         let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
         defer { stream.deallocate() }
         guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
@@ -211,6 +267,8 @@ enum ZipArchiveExtractor {
 
         var remaining = compressedSize
         var finished = false
+        var written: UInt64 = 0
+        var crc: UInt32 = 0
         while !finished {
             let count = Int(min(UInt64(chunkSize), remaining))
             let chunk = count > 0 ? (try input.read(upToCount: count) ?? Data()) : Data()
@@ -227,7 +285,11 @@ enum ZipArchiveExtractor {
                     let status = compression_stream_process(stream, flags)
                     let produced = chunkSize - stream.pointee.dst_size
                     if produced > 0 {
-                        try output.write(contentsOf: Data(bytes: outputBuffer, count: produced))
+                        guard written + UInt64(produced) <= limit else { throw ZipError.damaged(name) }
+                        let data = Data(bytes: outputBuffer, count: produced)
+                        crc = ZipArchiveWriter.crc32(crc, data)
+                        try output.write(contentsOf: data)
+                        written += UInt64(produced)
                     }
                     switch status {
                     case COMPRESSION_STATUS_END:
@@ -245,6 +307,7 @@ enum ZipArchiveExtractor {
                 throw ZipError.corrupt
             }
         }
+        return (written, crc)
     }
 
     // MARK: - Byte helpers (little endian)

@@ -82,6 +82,13 @@ public struct WebDAVBrowser: RemoteFileBrowser {
         return components?.url ?? server.baseURL
     }
 
+    /// The server's credentials only go to the server itself. A listing can contain absolute
+    /// hrefs pointing at other hosts (or at plain http); those are fetched without them.
+    private func authorize(_ request: inout URLRequest) {
+        guard let authorization, let url = request.url, url.isSameOrigin(as: server.baseURL) else { return }
+        request.setValue(authorization, forHTTPHeaderField: "Authorization")
+    }
+
     public func list(folderID: String?) async throws -> [RemoteFileItem] {
         let folderURL = absoluteURL(for: folderID)
         var request = URLRequest(url: folderURL)
@@ -89,7 +96,7 @@ public struct WebDAVBrowser: RemoteFileBrowser {
         request.timeoutInterval = 20
         request.setValue("1", forHTTPHeaderField: "Depth")
         request.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
+        authorize(&request)
         request.httpBody = Data("""
         <?xml version="1.0" encoding="utf-8"?>
         <d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>
@@ -115,7 +122,7 @@ public struct WebDAVBrowser: RemoteFileBrowser {
 
     public func downloadRequest(for item: RemoteFileItem) async throws -> URLRequest {
         var request = URLRequest(url: absoluteURL(for: item.id))
-        if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
+        authorize(&request)
         return request
     }
 
@@ -289,8 +296,7 @@ public final class RemoteSourcesStore {
 
     private init() {
         serversURL = StorageLayout.appDataDirectory.appendingPathComponent("webdav_servers.json")
-        if let data = try? Data(contentsOf: serversURL),
-           let decoded = try? JSONDecoder().decode([WebDAVServer].self, from: data) {
+        if let decoded = JSONFileStore.load([WebDAVServer].self, from: serversURL) {
             webDAVServers = decoded
         }
         connectedDrives = Set(CloudDriveKind.allCases.filter {

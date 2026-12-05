@@ -103,8 +103,7 @@ public final class AppSettingsStore {
         StorageLayout.ensurePersistentDirectoriesExist()
         self.prefsURL = StorageLayout.appDataDirectory.appendingPathComponent("app_settings.json")
 
-        if let data = try? Data(contentsOf: prefsURL),
-           let decoded = try? JSONDecoder().decode(StoredPrefs.self, from: data) {
+        if let decoded = JSONFileStore.load(StoredPrefs.self, from: prefsURL) {
             self.circularCacheLimit = decoded.circularCacheLimit
             self.defaultBlockSize = decoded.defaultBlockSize
             self.graphicsBackend = decoded.graphicsBackend

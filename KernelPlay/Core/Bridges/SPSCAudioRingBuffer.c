@@ -15,6 +15,9 @@ static inline size_t kp_atomic_load_relaxed(kp_atomic_size_t* obj) {
 static inline void kp_atomic_store_release(kp_atomic_size_t* obj, size_t val) {
     InterlockedExchange64(obj, (LONG64)val);
 }
+static inline void kp_atomic_increment(kp_atomic_size_t* obj) {
+    InterlockedIncrement64(obj);
+}
 #else
 #include <stdatomic.h>
 typedef _Atomic size_t kp_atomic_size_t;
@@ -30,6 +33,9 @@ static inline size_t kp_atomic_load_relaxed(kp_atomic_size_t* obj) {
 static inline void kp_atomic_store_release(kp_atomic_size_t* obj, size_t val) {
     atomic_store_explicit(obj, val, memory_order_release);
 }
+static inline void kp_atomic_increment(kp_atomic_size_t* obj) {
+    atomic_fetch_add_explicit(obj, 1, memory_order_acq_rel);
+}
 #endif
 
 #include <stdlib.h>
@@ -42,6 +48,13 @@ struct KPAudioRingBuffer {
 
     kp_atomic_size_t write_idx;
     kp_atomic_size_t read_idx;
+
+    // Reset requests come from control threads (pause/stop) while the render thread may be
+    // reading. They only publish where to skip to; the consumer applies them itself, so the
+    // consumer stays the only writer of read_idx and of the resampler state below.
+    kp_atomic_size_t discard_until;     // past value of write_idx; frames before it are dropped
+    kp_atomic_size_t reset_generation;  // bumped on every reset request
+    size_t applied_generation;          // consumer-owned
 
     // Resampler state owned strictly by the single consumer (audio render thread)
     double phase;
@@ -75,6 +88,9 @@ KPAudioRingBuffer* kp_audio_ring_create(size_t capacity_frames) {
 
     kp_atomic_init(&rb->write_idx, 0);
     kp_atomic_init(&rb->read_idx, 0);
+    kp_atomic_init(&rb->discard_until, 0);
+    kp_atomic_init(&rb->reset_generation, 0);
+    rb->applied_generation = 0;
     return rb;
 }
 
@@ -84,10 +100,30 @@ void kp_audio_ring_destroy(KPAudioRingBuffer* rb) {
     free(rb);
 }
 
+/// Effective read position: the pending discard point when a reset is still ahead of `r`.
+/// The producer may refill the discarded slots before the consumer applies the reset; the
+/// consumer then reads at most one callback of discarded audio, never out-of-bounds memory.
+static inline size_t effective_read_index(KPAudioRingBuffer* rb, size_t w, size_t r) {
+    const size_t d = kp_atomic_load_acquire(&rb->discard_until);
+    return (w - d) < (w - r) ? d : r;
+}
+
 void kp_audio_ring_reset(KPAudioRingBuffer* rb) {
     if (!rb) return;
+    kp_atomic_store_release(&rb->discard_until, kp_atomic_load_acquire(&rb->write_idx));
+    // Atomic increment: resets can come from several threads at once (pause, stop, restart).
+    kp_atomic_increment(&rb->reset_generation);
+}
+
+/// Consumer side: applies a pending reset (drops the frames written before it and clears the
+/// resampler).
+static void apply_pending_reset(KPAudioRingBuffer* rb) {
+    const size_t generation = kp_atomic_load_acquire(&rb->reset_generation);
+    if (generation == rb->applied_generation) return;
+    rb->applied_generation = generation;
     const size_t w = kp_atomic_load_acquire(&rb->write_idx);
-    kp_atomic_store_release(&rb->read_idx, w);
+    const size_t r = kp_atomic_load_relaxed(&rb->read_idx);
+    kp_atomic_store_release(&rb->read_idx, effective_read_index(rb, w, r));
     rb->phase = 0.0;
     rb->prev_left = 0.0f;
     rb->prev_right = 0.0f;
@@ -101,15 +137,17 @@ size_t kp_audio_ring_available_read(const KPAudioRingBuffer* rb) {
     KPAudioRingBuffer* mutable_rb = (KPAudioRingBuffer*)rb;
     const size_t w = kp_atomic_load_acquire(&mutable_rb->write_idx);
     const size_t r = kp_atomic_load_acquire(&mutable_rb->read_idx);
-    return w - r;
+    return w - effective_read_index(mutable_rb, w, r);
 }
 
 size_t kp_audio_ring_write(KPAudioRingBuffer* rb, const int16_t* stereo_frames, size_t frame_count) {
     if (!rb || !stereo_frames || frame_count == 0) return 0;
 
     const size_t w = kp_atomic_load_relaxed(&rb->write_idx);
-    const size_t r = kp_atomic_load_acquire(&rb->read_idx);
-    const size_t free_frames = rb->capacity - (w - r);
+    const size_t r = effective_read_index(rb, w, kp_atomic_load_acquire(&rb->read_idx));
+    size_t used = w - r;
+    if (used > rb->capacity) used = rb->capacity;
+    const size_t free_frames = rb->capacity - used;
     const size_t to_write = frame_count < free_frames ? frame_count : free_frames;
     if (to_write == 0) return 0;
 
@@ -158,6 +196,8 @@ size_t kp_audio_ring_read_resampled_float(
         memset(out_right, 0, output_frames * sizeof(float));
         return 0;
     }
+
+    apply_pending_reset(rb);
 
     if (!rb->has_curr_sample) {
         if (!pop_one_float_frame(rb, &rb->curr_left, &rb->curr_right)) {
