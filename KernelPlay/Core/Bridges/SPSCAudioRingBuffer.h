@@ -16,6 +16,8 @@ typedef struct KPAudioRingBuffer KPAudioRingBuffer;
 KPAudioRingBuffer* kp_audio_ring_create(size_t capacity_frames);
 void kp_audio_ring_destroy(KPAudioRingBuffer* rb);
 
+/// Drops the queued audio and clears the resampler. Safe from any thread: the request is
+/// applied by the consumer on its next read.
 void kp_audio_ring_reset(KPAudioRingBuffer* rb);
 
 /// Producer (emulation thread): pushes up to `frame_count` interleaved stereo int16 frames.

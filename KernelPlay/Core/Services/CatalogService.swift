@@ -350,7 +350,9 @@ public final class CatalogService {
                     source.lastFoldersScanned = 1
                     updatedSources[index] = source
                     for g in manifest.games {
-                        newCredentials[g.id] = credential
+                        // The source's secret only goes back to the server that published the
+                        // manifest; a ROM link to any other host is downloaded without it.
+                        newCredentials[g.id] = g.romUrl.isSameOrigin(as: source.manifestURL) ? credential : StreamAuthCredential.none
                         newProfiles[g.id] = .standard
                     }
                     aggregatedGames.append(contentsOf: manifest.games)
@@ -418,8 +420,7 @@ public final class CatalogService {
     }
 
     private func loadPersistedState() {
-        if let data = try? Data(contentsOf: sourcesURL),
-           let decoded = try? JSONDecoder().decode([CatalogSource].self, from: data) {
+        if let decoded = JSONFileStore.load([CatalogSource].self, from: sourcesURL) {
             sources = decoded
         }
     }

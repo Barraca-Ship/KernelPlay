@@ -186,8 +186,7 @@ public final class SystemFilesManager {
     }
 
     private func loadRecords() {
-        guard let data = try? Data(contentsOf: manifestURL),
-              let decoded = try? JSONDecoder().decode([String: ImportedSystemFileRecord].self, from: data) else {
+        guard let decoded = JSONFileStore.load([String: ImportedSystemFileRecord].self, from: manifestURL) else {
             return
         }
         // Verify stored files still exist on disk
@@ -204,7 +203,6 @@ public final class SystemFilesManager {
     }
 
     private func persistRecords() {
-        guard let data = try? JSONEncoder().encode(importedRecords) else { return }
-        try? data.write(to: manifestURL, options: .atomic)
+        JSONFileStore.save(importedRecords, to: manifestURL)
     }
 }

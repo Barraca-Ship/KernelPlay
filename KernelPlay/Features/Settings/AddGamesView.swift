@@ -546,7 +546,7 @@ struct WiFiTransferView: View {
 
             Section("Cómo se hace") {
                 SettingsTip(title: "1. Misma red Wi-Fi", detail: "El iPhone y el ordenador deben estar en la misma red.", systemImage: "wifi")
-                SettingsTip(title: "2. Abre la dirección", detail: "Escríbela en Chrome, Safari o Edge del ordenador.", systemImage: "globe")
+                SettingsTip(title: "2. Abre la dirección", detail: "Escríbela entera, con el código del final, en Chrome, Safari o Edge del ordenador. El código cambia cada vez que abres esta pantalla.", systemImage: "globe")
                 SettingsTip(title: "3. Arrastra los juegos", detail: "ROMs o .zip. Deja esta pantalla abierta hasta que terminen.", systemImage: "hand.draw.fill")
             }
         }

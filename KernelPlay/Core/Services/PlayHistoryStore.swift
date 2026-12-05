@@ -304,8 +304,7 @@ public final class PlayHistoryStore {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: stateURL),
-              let state = try? JSONDecoder().decode(PersistedState.self, from: data) else { return }
+        guard let state = JSONFileStore.load(PersistedState.self, from: stateURL) else { return }
         records = state.records
         firstSeen = state.firstSeen
         playDays = state.playDays
@@ -314,9 +313,7 @@ public final class PlayHistoryStore {
 
     private func persist() {
         let state = PersistedState(records: records, firstSeen: firstSeen, playDays: playDays, flags: flags)
-        if let data = try? JSONEncoder().encode(state) {
-            try? data.write(to: stateURL, options: .atomic)
-        }
+        JSONFileStore.save(state, to: stateURL)
     }
 }
 

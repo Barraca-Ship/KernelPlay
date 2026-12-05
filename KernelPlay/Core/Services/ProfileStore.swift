@@ -47,8 +47,7 @@ public final class ProfileStore {
         StorageLayout.ensurePersistentDirectoriesExist()
         directory = StorageLayout.appDataDirectory.appendingPathComponent("profile", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        if let data = try? Data(contentsOf: profileURL),
-           let decoded = try? JSONDecoder().decode(Profile.self, from: data) {
+        if let decoded = JSONFileStore.load(Profile.self, from: profileURL) {
             profile = decoded
         }
         avatarImage = UIImage(contentsOfFile: avatarURL.path)

@@ -97,8 +97,7 @@ public final class GameOptimizer {
     private init() {
         StorageLayout.ensurePersistentDirectoriesExist()
         storeURL = StorageLayout.appDataDirectory.appendingPathComponent("game_optimizer.json")
-        if let data = try? Data(contentsOf: storeURL),
-           let decoded = try? JSONDecoder().decode(StoreFile.self, from: data) {
+        if let decoded = JSONFileStore.load(StoreFile.self, from: storeURL) {
             store = decoded
         } else {
             store = StoreFile()

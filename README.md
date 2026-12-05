@@ -17,3 +17,9 @@ open KernelPlay.xcodeproj
 ```
 
 > **Aviso legal:** Este repositorio no contiene claves de cifrado (`prod.keys`, `aes_keys.txt`), firmware ni archivos BIOS de ninguna consola. El usuario debe importar sus volcados legales desde **Ajustes > Archivos del sistema**.
+
+## Licencia
+
+KernelPlay es software libre bajo la **GNU Affero General Public License v3.0 o posterior** ([`LICENSE`](LICENSE)), con un permiso adicional para distribuirlo en tiendas de apps que solo cubre el código propio ([`LICENSING.md`](LICENSING.md)).
+
+Los núcleos de emulación y las bibliotecas de terceros mantienen su propia licencia. La lista, con la revisión exacta de cada uno y los textos completos, está en [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) y en la app, en **Ajustes > Acerca de**.

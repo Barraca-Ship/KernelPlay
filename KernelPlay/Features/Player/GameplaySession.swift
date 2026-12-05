@@ -28,6 +28,8 @@ final class GameplaySession {
     @ObservationIgnored private var autosaveTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var isSavingState = false
+    @ObservationIgnored private var backgroundObserver: NSObjectProtocol?
+    private static let idleTimerReason = "gameplay"
 
     /// Two-player LAN netplay (host = player 1, guest = player 2).
     let netplay: NetplayController
@@ -82,12 +84,40 @@ final class GameplaySession {
             }
         }
         startAutosave()
+        // Playing with a controller never touches the screen: keep it from dimming and locking.
+        IdleTimerGuard.hold(Self.idleTimerReason)
+        observeBackground()
+    }
+
+    /// Writes the auto state when the app moves to the background, so a later termination by
+    /// iOS does not lose the progress made since the last periodic autosave.
+    private func observeBackground() {
+        if let backgroundObserver {
+            NotificationCenter.default.removeObserver(backgroundObserver)
+        }
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isAttached, self.prefs.autosaveEnabled, !self.hardcore else { return }
+                BackgroundWork.run("KernelPlay.AutoState") { [weak self] in
+                    await self?.writeState(.auto, silent: true)
+                }
+            }
+        }
     }
 
     /// Autosaves (if enabled) and releases everything. Call before the core is unloaded.
     func detach() async {
         guard isAttached else { return }
         isAttached = false
+        IdleTimerGuard.release(Self.idleTimerReason)
+        if let backgroundObserver {
+            NotificationCenter.default.removeObserver(backgroundObserver)
+            self.backgroundObserver = nil
+        }
         // Unblocks the emulation thread if it is waiting for the other player's input.
         netplay.stop()
         netplay.onActiveChange = nil
