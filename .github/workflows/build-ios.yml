@@ -270,6 +270,9 @@ jobs:
           # Optional repo secrets; empty means the cloud drive shows as "not available".
           KP_GOOGLE_CLIENT_ID: ${{ secrets.KP_GOOGLE_CLIENT_ID }}
           KP_DROPBOX_APP_KEY: ${{ secrets.KP_DROPBOX_APP_KEY }}
+          # Commit shown in Settings > About as the exact source of this build. Pull requests
+          # use the head commit, because the temporary merge commit is not on any branch.
+          KP_SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
           KP_ONEDRIVE_CLIENT_ID: ${{ secrets.KP_ONEDRIVE_CLIENT_ID }}
         run: |
           xcodebuild build \
@@ -281,6 +284,7 @@ jobs:
             -derivedDataPath build/DerivedData \
             KP_GOOGLE_CLIENT_ID="$KP_GOOGLE_CLIENT_ID" \
             KP_DROPBOX_APP_KEY="$KP_DROPBOX_APP_KEY" \
+            KP_SOURCE_REVISION="$KP_SOURCE_REVISION" \
             KP_ONEDRIVE_CLIENT_ID="$KP_ONEDRIVE_CLIENT_ID" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \

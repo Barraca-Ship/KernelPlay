@@ -89,6 +89,8 @@ targets:
         # Cloud drive OAuth client IDs: empty here, injected by CI secrets (never committed).
         KP_GOOGLE_CLIENT_ID: ""
         KP_DROPBOX_APP_KEY: ""
+        # Commit this build comes from; CI sets it so Settings > About links to the exact source.
+        KP_SOURCE_REVISION: ""
         KP_ONEDRIVE_CLIENT_ID: ""
         SUPPORTS_MACCATALYST: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

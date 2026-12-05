@@ -174,6 +174,11 @@ public struct SettingsView: View {
                 } label: {
                     SettingsRow(title: "Avanzado", subtitle: "Diagnóstico, JIT y ajustes técnicos", systemImage: "wrench.and.screwdriver.fill", color: Color(white: 0.35))
                 }
+                NavigationLink {
+                    AboutLicensesView()
+                } label: {
+                    SettingsRow(title: "Acerca de", subtitle: "Versión, aviso legal y licencias", systemImage: "info.circle.fill", color: .blue)
+                }
             }
         }
         .kernelSettingsPage("Ajustes")

@@ -1,0 +1,16 @@
+KernelPlay
+Copyright (C) 2026 The KernelPlay authors.
+
+KernelPlay is licensed under the GNU Affero General Public License, version 3 or (at your option) any later version. Its source code is available at https://github.com/Barraca-Ship/KernelPlay
+
+Additional permission under GNU AGPL version 3, section 7
+
+This permission applies only to code whose copyright is held by the KernelPlay authors. It does not apply to any third-party component, which stays under its own license.
+
+The copyright holders of KernelPlay grant you additional permission to convey a covered work through an application store or distribution platform whose terms impose further restrictions on recipients, such as usage rules, code signing or digital rights management (for example, Apple's App Store). This permission holds when both of these conditions are met:
+
+1. The Corresponding Source of the exact version conveyed is publicly available at no charge, at a location identified in the work itself.
+
+2. The store or platform terms are not used to stop recipients from getting, modifying, building and running that Corresponding Source by other means.
+
+You may remove this additional permission from your copy, or from any part of it, as allowed by section 7 of the license. If you modify KernelPlay, you may extend this permission to your version, but you are not obliged to.
